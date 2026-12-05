@@ -65,6 +65,7 @@ $exeDest = Join-Path $OutDir 'SpaceMouseDarkMode.exe'
     "/r:System.dll" `
     "/r:System.Core.dll" `
     "/r:System.Drawing.dll" `
+    "/r:System.Windows.Forms.dll" `
     "/r:System.Xml.dll" `
     "/r:System.Xml.Linq.dll" `
     "/r:$wpfDir\WindowsBase.dll" `

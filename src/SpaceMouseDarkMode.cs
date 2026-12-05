@@ -8,14 +8,40 @@ using System.Drawing.Text;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Windows.Forms;
 using System.Xml.Linq;
 using Microsoft.Win32;
 using TDx;
 
 internal static class Program
 {
+    private enum HudPreset
+    {
+        Studio,
+        Instrument,
+        Avionics,
+        Monolith
+    }
+
+    private sealed class PresetMeta
+    {
+        public HudPreset Preset;
+        public string Id;
+        public string DisplayName;
+        public string Subtitle;
+    }
+
+    private static readonly PresetMeta[] Presets =
+    {
+        new PresetMeta { Preset = HudPreset.Studio, Id = "studio", DisplayName = "Studio Pro", Subtitle = "Matte DCC / Steel Blue" },
+        new PresetMeta { Preset = HudPreset.Instrument, Id = "instrument", DisplayName = "Tactile Instrument", Subtitle = "Braun Carbon / Vermilion" },
+        new PresetMeta { Preset = HudPreset.Avionics, Id = "avionics", DisplayName = "Avionics HUD", Subtitle = "Chamfered Telemetry / Amber" },
+        new PresetMeta { Preset = HudPreset.Monolith, Id = "monolith", DisplayName = "Monolith OLED", Subtitle = "Pure Black / Negative Space" }
+    };
+
     private static readonly string CoreDir = Find3DxWinCoreDir();
     private static readonly string CfgDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -26,15 +52,25 @@ internal static class Program
     private static readonly string LogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "hud.log");
 
     private static readonly AutoResetEvent RenderTrigger = new AutoResetEvent(false);
+    private static readonly object ThemeFileLock = new object();
     private static readonly HashSet<string> ResolveSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     private static readonly string[] LeftKeys = { "V3DK_1", "V3DK_2", "V3DK_3", "V3DK_7", "V3DK_8", "V3DK_9" };
     private static readonly string[] RightKeys = { "V3DK_4", "V3DK_5", "V3DK_6", "V3DK_10", "V3DK_11", "V3DK_12" };
     private static readonly string[] AllKeys = {
-        "V3DK_1", "V3DK_2", "V3DK_3", "V3DK_7", "V3DK_8", "V3DK_9",
-        "V3DK_4", "V3DK_5", "V3DK_6", "V3DK_10", "V3DK_11", "V3DK_12"
+        "V3DK_1", "V3DK_2", "V3DK_3", "V3DK_4", "V3DK_5", "V3DK_6",
+        "V3DK_7", "V3DK_8", "V3DK_9", "V3DK_10", "V3DK_11", "V3DK_12"
     };
 
+    private static readonly Dictionary<string, string> KeyNumbers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        { "V3DK_1", "01" }, { "V3DK_2", "02" }, { "V3DK_3", "03" },
+        { "V3DK_4", "04" }, { "V3DK_5", "05" }, { "V3DK_6", "06" },
+        { "V3DK_7", "07" }, { "V3DK_8", "08" }, { "V3DK_9", "09" },
+        { "V3DK_10", "10" }, { "V3DK_11", "11" }, { "V3DK_12", "12" }
+    };
+
+    private static volatile bool _exiting;
     private static volatile bool _invalidateCache;
     private static volatile bool _themeDirty = true;
     private static volatile bool _pendingWrite;
@@ -43,6 +79,7 @@ internal static class Program
     private static byte[] _lastWrittenTiff;
     private static string _lastRenderedStateKey;
     private static Theme _cachedTheme;
+    private static DateTime _lastThemeWriteUtc;
 
     private static string _cachedBaseKey;
     private static Bitmap _cachedBaseBitmap;
@@ -50,6 +87,15 @@ internal static class Program
     private static FocusAppProfile _focusProfile;
     private static MethodInfo _readActiveMethod;
     private static readonly Dictionary<string, CachedAppAssets> AssetCache = new Dictionary<string, CachedAppAssets>(StringComparer.OrdinalIgnoreCase);
+
+    private static Control _uiMarshaller;
+    private static NotifyIcon _trayIcon;
+    private static ContextMenuStrip _trayMenu;
+    private static readonly Dictionary<HudPreset, ToolStripMenuItem> PresetMenuItems = new Dictionary<HudPreset, ToolStripMenuItem>();
+    private static Icon _currentTrayIcon;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
 
     private sealed class CachedButtonAsset
     {
@@ -67,12 +113,28 @@ internal static class Program
     }
 
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        HudPreset? cliPreset;
+        bool cliNext;
+        ParseCliArgs(args, out cliPreset, out cliNext);
+
         bool createdNew;
         using (var mutex = new Mutex(true, @"Local\SpaceMouseEnterpriseDarkMode", out createdNew))
         {
-            if (!createdNew)
+            if (cliNext)
+            {
+                HudPreset current = ReadPresetFromFile(ThemePath);
+                HudPreset next = GetNextPreset(current);
+                UpdatePresetInThemeFile(next, commentOutOverrides: true);
+                if (!createdNew) return;
+            }
+            else if (cliPreset.HasValue)
+            {
+                UpdatePresetInThemeFile(cliPreset.Value, commentOutOverrides: true);
+                if (!createdNew) return;
+            }
+            else if (!createdNew)
             {
                 return;
             }
@@ -80,12 +142,332 @@ internal static class Program
             try
             {
                 Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.AboveNormal;
-                Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
             }
             catch { }
 
             AppDomain.CurrentDomain.AssemblyResolve += Resolve3DxAssembly;
-            RunMainLoop();
+            RunWithTrayHost();
+        }
+    }
+
+    private static void ParseCliArgs(string[] args, out HudPreset? cliPreset, out bool cliNext)
+    {
+        cliPreset = null;
+        cliNext = false;
+        if (args == null) return;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = (args[i] ?? "").Trim();
+            if (string.Equals(arg, "--next", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(arg, "-next", StringComparison.OrdinalIgnoreCase))
+            {
+                cliNext = true;
+            }
+            else if ((string.Equals(arg, "--preset", StringComparison.OrdinalIgnoreCase) ||
+                      string.Equals(arg, "-preset", StringComparison.OrdinalIgnoreCase)) &&
+                     i + 1 < args.Length)
+            {
+                HudPreset parsed;
+                if (TryParsePreset(args[i + 1], out parsed))
+                {
+                    cliPreset = parsed;
+                }
+                i++;
+            }
+            else if (arg.StartsWith("--preset=", StringComparison.OrdinalIgnoreCase))
+            {
+                HudPreset parsed;
+                if (TryParsePreset(arg.Substring(9), out parsed))
+                {
+                    cliPreset = parsed;
+                }
+            }
+        }
+    }
+
+    private static void RunWithTrayHost()
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
+        _uiMarshaller = new Control();
+        IntPtr unused = _uiMarshaller.Handle;
+
+        InitTrayIcon();
+
+        var worker = new Thread(RunRenderWorker)
+        {
+            Name = "HudRenderWorker",
+            IsBackground = true,
+            Priority = ThreadPriority.AboveNormal
+        };
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+
+        Application.Run();
+
+        _exiting = true;
+        RenderTrigger.Set();
+        worker.Join(350);
+        DisposeTrayIcon();
+    }
+
+    private static void InitTrayIcon()
+    {
+        try
+        {
+            _trayMenu = new ContextMenuStrip
+            {
+                Renderer = new DarkMenuRenderer(),
+                ShowImageMargin = false,
+                ShowCheckMargin = true,
+                Font = new Font("Segoe UI", 9f, System.Drawing.FontStyle.Regular, GraphicsUnit.Point)
+            };
+
+            var headerItem = new ToolStripMenuItem("SME Orbital HUD") { Enabled = false };
+            _trayMenu.Items.Add(headerItem);
+            _trayMenu.Items.Add(new ToolStripSeparator());
+
+            PresetMenuItems.Clear();
+            foreach (var meta in Presets)
+            {
+                var captured = meta;
+                var item = new ToolStripMenuItem(meta.DisplayName)
+                {
+                    ToolTipText = meta.Subtitle
+                };
+                item.Click += (s, e) => SwitchPresetFromUi(captured.Preset);
+                PresetMenuItems[meta.Preset] = item;
+                _trayMenu.Items.Add(item);
+            }
+
+            _trayMenu.Items.Add(new ToolStripSeparator());
+
+            var cycleItem = new ToolStripMenuItem("Cycle Next Preset");
+            cycleItem.Click += (s, e) => SwitchPresetFromUi(GetNextPreset(GetTheme().Preset));
+            _trayMenu.Items.Add(cycleItem);
+
+            var editItem = new ToolStripMenuItem("Open theme.ini");
+            editItem.Click += (s, e) => OpenThemeIni();
+            _trayMenu.Items.Add(editItem);
+
+            var reloadItem = new ToolStripMenuItem("Reload Theme");
+            reloadItem.Click += (s, e) =>
+            {
+                _themeDirty = true;
+                _invalidateCache = true;
+                RenderTrigger.Set();
+            };
+            _trayMenu.Items.Add(reloadItem);
+
+            _trayMenu.Items.Add(new ToolStripSeparator());
+
+            var exitItem = new ToolStripMenuItem("Exit");
+            exitItem.Click += (s, e) => Application.ExitThread();
+            _trayMenu.Items.Add(exitItem);
+
+            _trayIcon = new NotifyIcon
+            {
+                ContextMenuStrip = _trayMenu,
+                Visible = true
+            };
+
+            _trayIcon.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Left)
+                {
+                    try
+                    {
+                        var mi = typeof(NotifyIcon).GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (mi != null) mi.Invoke(_trayIcon, null);
+                    }
+                    catch { }
+                }
+            };
+
+            SyncTrayWithTheme(GetTheme());
+        }
+        catch (Exception ex)
+        {
+            LogError("InitTrayIcon error: " + ex.Message);
+        }
+    }
+
+    private static void DisposeTrayIcon()
+    {
+        try
+        {
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            if (_currentTrayIcon != null)
+            {
+                _currentTrayIcon.Dispose();
+                _currentTrayIcon = null;
+            }
+            if (_trayMenu != null)
+            {
+                _trayMenu.Dispose();
+                _trayMenu = null;
+            }
+            if (_uiMarshaller != null)
+            {
+                _uiMarshaller.Dispose();
+                _uiMarshaller = null;
+            }
+        }
+        catch { }
+    }
+
+    private static void SwitchPresetFromUi(HudPreset preset)
+    {
+        UpdatePresetInThemeFile(preset, commentOutOverrides: true);
+        _themeDirty = true;
+        _invalidateCache = true;
+        RenderTrigger.Set();
+        SyncTrayWithTheme(GetTheme());
+    }
+
+    private static void OpenThemeIni()
+    {
+        try
+        {
+            if (!File.Exists(ThemePath))
+            {
+                UpdatePresetInThemeFile(HudPreset.Studio, commentOutOverrides: false);
+            }
+            Process.Start(new ProcessStartInfo("notepad.exe", "\"" + ThemePath + "\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            LogError("OpenThemeIni error: " + ex.Message);
+        }
+    }
+
+    private static void SyncTrayWithTheme(Theme theme)
+    {
+        if (_trayIcon == null || theme == null) return;
+
+        if (_uiMarshaller != null && _uiMarshaller.IsHandleCreated && _uiMarshaller.InvokeRequired)
+        {
+            try
+            {
+                _uiMarshaller.BeginInvoke((Action)(() => SyncTrayWithTheme(theme)));
+            }
+            catch { }
+            return;
+        }
+
+        try
+        {
+            PresetMeta meta = GetPresetMeta(theme.Preset);
+            string tip = "SME Orbital HUD — " + meta.DisplayName;
+            _trayIcon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
+
+            foreach (var kv in PresetMenuItems)
+            {
+                kv.Value.Checked = (kv.Key == theme.Preset);
+            }
+
+            Icon nextIcon = CreateTrayBadgeIcon(theme);
+            Icon prevIcon = _currentTrayIcon;
+            _currentTrayIcon = nextIcon;
+            _trayIcon.Icon = nextIcon;
+            if (prevIcon != null) prevIcon.Dispose();
+        }
+        catch { }
+    }
+
+    private static Icon CreateTrayBadgeIcon(Theme theme)
+    {
+        using (var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            PrepareGraphics(g);
+            g.Clear(Color.Transparent);
+
+            var body = new RectangleF(1f, 1f, 30f, 30f);
+            using (var path = RoundedRect(body, 6f))
+            using (var bg = new SolidBrush(Color.FromArgb(20, 20, 24)))
+            using (var border = new Pen(Color.FromArgb(62, 62, 72), 1.5f))
+            {
+                g.FillPath(bg, path);
+                g.DrawPath(border, path);
+            }
+
+            using (var acc = new SolidBrush(theme.TrayAccent))
+            {
+                g.FillRectangle(acc, 5f, 6f, 22f, 4f);
+            }
+
+            using (var pad = new SolidBrush(Color.FromArgb(195, 200, 212)))
+            using (var activePad = new SolidBrush(theme.TrayAccent))
+            {
+                for (int r = 0; r < 2; r++)
+                {
+                    for (int c = 0; c < 3; c++)
+                    {
+                        float px = 5.5f + c * 7.5f;
+                        float py = 14f + r * 6.5f;
+                        var b = (r == 0 && c == 1) ? activePad : pad;
+                        g.FillRectangle(b, px, py, 6f, 4.5f);
+                    }
+                }
+            }
+
+            IntPtr hIcon = bmp.GetHicon();
+            try
+            {
+                using (var raw = Icon.FromHandle(hIcon))
+                {
+                    return (Icon)raw.Clone();
+                }
+            }
+            finally
+            {
+                DestroyIcon(hIcon);
+            }
+        }
+    }
+
+    private sealed class DarkColorTable : ProfessionalColorTable
+    {
+        public override Color MenuBorder { get { return Color.FromArgb(50, 50, 58); } }
+        public override Color MenuItemBorder { get { return Color.FromArgb(72, 108, 160); } }
+        public override Color MenuItemSelected { get { return Color.FromArgb(42, 46, 56); } }
+        public override Color MenuStripGradientBegin { get { return Color.FromArgb(24, 24, 28); } }
+        public override Color MenuStripGradientEnd { get { return Color.FromArgb(24, 24, 28); } }
+        public override Color ToolStripDropDownBackground { get { return Color.FromArgb(24, 24, 28); } }
+        public override Color SeparatorDark { get { return Color.FromArgb(46, 46, 54); } }
+        public override Color SeparatorLight { get { return Color.FromArgb(46, 46, 54); } }
+        public override Color CheckBackground { get { return Color.FromArgb(42, 68, 104); } }
+        public override Color CheckSelectedBackground { get { return Color.FromArgb(56, 92, 140); } }
+    }
+
+    private sealed class DarkMenuRenderer : ToolStripProfessionalRenderer
+    {
+        public DarkMenuRenderer() : base(new DarkColorTable()) { }
+
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            e.TextColor = e.Item.Enabled ? Color.FromArgb(232, 234, 240) : Color.FromArgb(128, 132, 144);
+            base.OnRenderItemText(e);
+        }
+
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var r = e.ImageRectangle;
+            Theme current = _cachedTheme;
+            Color dotColor = current != null ? current.TrayAccent : Color.FromArgb(91, 142, 208);
+            using (var b = new SolidBrush(dotColor))
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.FillEllipse(b, r.X + 4, r.Y + 4, 7, 7);
+            }
         }
     }
 
@@ -153,7 +535,7 @@ internal static class Program
         return null;
     }
 
-    private static void RunMainLoop()
+    private static void RunRenderWorker()
     {
         Directory.CreateDirectory(CfgDir);
         InitProfileClient();
@@ -164,19 +546,25 @@ internal static class Program
         {
             RenderAndWriteTiff(forceProfileRefresh: true);
 
-            while (true)
+            while (!_exiting)
             {
-                int timeout = _pendingWrite ? 10 : 15000;
+                int timeout = _pendingWrite ? 10 : 5000;
                 bool signaled = RenderTrigger.WaitOne(timeout);
+                if (_exiting) break;
+
                 if (signaled)
                 {
-                    // Minimal 1ms coalesce for rapid button press/release edges.
                     Thread.Sleep(1);
                     while (RenderTrigger.WaitOne(0)) { }
                 }
 
                 try
                 {
+                    if (HasThemeFileChanged())
+                    {
+                        _themeDirty = true;
+                    }
+
                     bool ours = IsTiffOurs();
                     if (!ours || _pendingWrite || signaled || _invalidateCache || _themeDirty)
                     {
@@ -189,6 +577,20 @@ internal static class Program
                     LogError("Loop error: " + ex.Message);
                 }
             }
+        }
+    }
+
+    private static bool HasThemeFileChanged()
+    {
+        try
+        {
+            if (!File.Exists(ThemePath)) return false;
+            DateTime utc = File.GetLastWriteTimeUtc(ThemePath);
+            return utc != _lastThemeWriteUtc;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -352,8 +754,6 @@ internal static class Program
                 {
                     state.AppExePath = src.Value.Trim();
                 }
-                // Note: Intentionally do NOT use <InfoLine><ButtonPressed> here; 3DxService's
-                // InfoLineButtonPressedThread keeps that element populated for ~1-2s after release.
             }
 
             var buttonKeys = new List<string>();
@@ -364,7 +764,6 @@ internal static class Program
                 string key = v3dk.Value.Trim();
                 buttonKeys.Add(key);
 
-                // Real-time key state matching TDx.Lcd.DeviceData.IsKeyPress (<Button><Pressed>true</Pressed>).
                 var pressed = btn.Element("Pressed");
                 if (pressed != null && string.Equals(pressed.Value.Trim(), "true", StringComparison.OrdinalIgnoreCase))
                 {
@@ -479,8 +878,12 @@ internal static class Program
                     {
                         if (raw != null)
                         {
-                            btnAsset.NormalIcon = RecolorIconForDarkMode(raw, theme.IconLight);
-                            btnAsset.PressedIcon = RecolorIconForDarkMode(raw, Color.White);
+                            btnAsset.NormalIcon = RecolorIcon(raw, theme.IconLight, brightBg: false, brightHighlight: Color.Empty);
+                            btnAsset.PressedIcon = RecolorIcon(
+                                raw,
+                                theme.PressedIconLight,
+                                brightBg: theme.PressedIsBright,
+                                brightHighlight: theme.PressedIconHighlight);
                         }
                     }
                 }
@@ -502,22 +905,321 @@ internal static class Program
 
     private sealed class Theme
     {
-        public Color Canvas = ColorTranslator.FromHtml("#0b0e14");
-        public Color Header = ColorTranslator.FromHtml("#10151f");
-        public Color HeaderBorder = ColorTranslator.FromHtml("#1f293a");
-        public Color HeaderText = ColorTranslator.FromHtml("#f1f5f9");
-        public Color Accent = ColorTranslator.FromHtml("#38bdf8");
-        public Color CardTop = ColorTranslator.FromHtml("#1b2331");
-        public Color CardBottom = ColorTranslator.FromHtml("#141a24");
-        public Color CardBorder = ColorTranslator.FromHtml("#293548");
-        public Color CardTopHighlight = ColorTranslator.FromHtml("#34435c");
-        public Color CardEmpty = ColorTranslator.FromHtml("#0f131b");
-        public Color CardEmptyBorder = ColorTranslator.FromHtml("#18202e");
-        public Color CardPressedTop = ColorTranslator.FromHtml("#155e8f");
-        public Color CardPressedBottom = ColorTranslator.FromHtml("#0d3e61");
-        public Color CardPressedBorder = ColorTranslator.FromHtml("#38bdf8");
-        public Color Text = ColorTranslator.FromHtml("#dbe4f0");
-        public Color IconLight = ColorTranslator.FromHtml("#e6edf6");
+        public HudPreset Preset = HudPreset.Studio;
+        public Color Canvas;
+        public Color Header;
+        public Color HeaderBorder;
+        public Color HeaderText;
+        public Color Accent;
+        public Color TrayAccent;
+        public Color CardTop;
+        public Color CardBottom;
+        public Color CardBorder;
+        public Color CardTopHighlight;
+        public Color CardEmpty;
+        public Color CardEmptyBorder;
+        public Color CardPressedTop;
+        public Color CardPressedBottom;
+        public Color CardPressedBorder;
+        public Color Text;
+        public Color PressedText;
+        public Color IconLight;
+        public Color PressedIconLight;
+        public bool PressedIsBright;
+        public Color PressedIconHighlight;
+        public float CardRadius = 2f;
+        public bool UseChamfer;
+        public bool BorderlessCards;
+        public bool ShowKeyNumbers;
+        public bool ShowCenterTick;
+
+        public static Theme FromPreset(HudPreset preset)
+        {
+            switch (preset)
+            {
+                case HudPreset.Instrument:
+                    return new Theme
+                    {
+                        Preset = HudPreset.Instrument,
+                        Canvas = ColorTranslator.FromHtml("#0A0A0C"),
+                        Header = ColorTranslator.FromHtml("#0A0A0C"),
+                        HeaderBorder = ColorTranslator.FromHtml("#1E1E24"),
+                        HeaderText = ColorTranslator.FromHtml("#F0EFEA"),
+                        Accent = ColorTranslator.FromHtml("#FF4D2E"),
+                        TrayAccent = ColorTranslator.FromHtml("#FF4D2E"),
+                        CardTop = ColorTranslator.FromHtml("#16161A"),
+                        CardBottom = ColorTranslator.FromHtml("#16161A"),
+                        CardBorder = ColorTranslator.FromHtml("#25252C"),
+                        CardTopHighlight = ColorTranslator.FromHtml("#16161A"),
+                        CardEmpty = ColorTranslator.FromHtml("#0E0E11"),
+                        CardEmptyBorder = ColorTranslator.FromHtml("#1A1A1F"),
+                        CardPressedTop = ColorTranslator.FromHtml("#FF4D2E"),
+                        CardPressedBottom = ColorTranslator.FromHtml("#FF4D2E"),
+                        CardPressedBorder = ColorTranslator.FromHtml("#FF735A"),
+                        Text = ColorTranslator.FromHtml("#E2E0D8"),
+                        PressedText = ColorTranslator.FromHtml("#0A0A0C"),
+                        IconLight = ColorTranslator.FromHtml("#EAE8E0"),
+                        PressedIconLight = ColorTranslator.FromHtml("#0A0A0C"),
+                        PressedIsBright = true,
+                        PressedIconHighlight = ColorTranslator.FromHtml("#FFE0D8"),
+                        CardRadius = 2f,
+                        ShowKeyNumbers = true,
+                        ShowCenterTick = true
+                    };
+
+                case HudPreset.Avionics:
+                    return new Theme
+                    {
+                        Preset = HudPreset.Avionics,
+                        Canvas = ColorTranslator.FromHtml("#05070A"),
+                        Header = ColorTranslator.FromHtml("#080C12"),
+                        HeaderBorder = ColorTranslator.FromHtml("#172230"),
+                        HeaderText = ColorTranslator.FromHtml("#E6EDF5"),
+                        Accent = ColorTranslator.FromHtml("#F5A623"),
+                        TrayAccent = ColorTranslator.FromHtml("#F5A623"),
+                        CardTop = ColorTranslator.FromHtml("#0C1118"),
+                        CardBottom = ColorTranslator.FromHtml("#0C1118"),
+                        CardBorder = ColorTranslator.FromHtml("#1A2736"),
+                        CardTopHighlight = ColorTranslator.FromHtml("#0C1118"),
+                        CardEmpty = ColorTranslator.FromHtml("#070A0F"),
+                        CardEmptyBorder = ColorTranslator.FromHtml("#111924"),
+                        CardPressedTop = ColorTranslator.FromHtml("#D98E14"),
+                        CardPressedBottom = ColorTranslator.FromHtml("#C27A0A"),
+                        CardPressedBorder = ColorTranslator.FromHtml("#FFC14D"),
+                        Text = ColorTranslator.FromHtml("#C8D4E2"),
+                        PressedText = ColorTranslator.FromHtml("#080A0D"),
+                        IconLight = ColorTranslator.FromHtml("#D8E2EE"),
+                        PressedIconLight = ColorTranslator.FromHtml("#080A0D"),
+                        PressedIsBright = true,
+                        PressedIconHighlight = ColorTranslator.FromHtml("#FFF0CE"),
+                        CardRadius = 5f,
+                        UseChamfer = true
+                    };
+
+                case HudPreset.Monolith:
+                    return new Theme
+                    {
+                        Preset = HudPreset.Monolith,
+                        Canvas = ColorTranslator.FromHtml("#000000"),
+                        Header = ColorTranslator.FromHtml("#000000"),
+                        HeaderBorder = ColorTranslator.FromHtml("#1C1E24"),
+                        HeaderText = ColorTranslator.FromHtml("#F5F5F7"),
+                        Accent = ColorTranslator.FromHtml("#F5F5F7"),
+                        TrayAccent = ColorTranslator.FromHtml("#F5F5F7"),
+                        CardTop = ColorTranslator.FromHtml("#111216"),
+                        CardBottom = ColorTranslator.FromHtml("#111216"),
+                        CardBorder = ColorTranslator.FromHtml("#111216"),
+                        CardTopHighlight = ColorTranslator.FromHtml("#111216"),
+                        CardEmpty = ColorTranslator.FromHtml("#07080A"),
+                        CardEmptyBorder = ColorTranslator.FromHtml("#07080A"),
+                        CardPressedTop = ColorTranslator.FromHtml("#F5F5F7"),
+                        CardPressedBottom = ColorTranslator.FromHtml("#F5F5F7"),
+                        CardPressedBorder = ColorTranslator.FromHtml("#F5F5F7"),
+                        Text = ColorTranslator.FromHtml("#D2D4DC"),
+                        PressedText = ColorTranslator.FromHtml("#000000"),
+                        IconLight = ColorTranslator.FromHtml("#ECEEF2"),
+                        PressedIconLight = ColorTranslator.FromHtml("#000000"),
+                        PressedIsBright = true,
+                        PressedIconHighlight = ColorTranslator.FromHtml("#FFFFFF"),
+                        CardRadius = 2f,
+                        BorderlessCards = true
+                    };
+
+                case HudPreset.Studio:
+                default:
+                    return new Theme
+                    {
+                        Preset = HudPreset.Studio,
+                        Canvas = ColorTranslator.FromHtml("#161619"),
+                        Header = ColorTranslator.FromHtml("#1D1D21"),
+                        HeaderBorder = ColorTranslator.FromHtml("#2B2B32"),
+                        HeaderText = ColorTranslator.FromHtml("#ECECEF"),
+                        Accent = ColorTranslator.FromHtml("#3E6CA8"),
+                        TrayAccent = ColorTranslator.FromHtml("#5B8ED0"),
+                        CardTop = ColorTranslator.FromHtml("#222227"),
+                        CardBottom = ColorTranslator.FromHtml("#222227"),
+                        CardBorder = ColorTranslator.FromHtml("#323239"),
+                        CardTopHighlight = ColorTranslator.FromHtml("#222227"),
+                        CardEmpty = ColorTranslator.FromHtml("#1A1A1E"),
+                        CardEmptyBorder = ColorTranslator.FromHtml("#25252B"),
+                        CardPressedTop = ColorTranslator.FromHtml("#3E6CA8"),
+                        CardPressedBottom = ColorTranslator.FromHtml("#3E6CA8"),
+                        CardPressedBorder = ColorTranslator.FromHtml("#699BE0"),
+                        Text = ColorTranslator.FromHtml("#D8D8DF"),
+                        PressedText = ColorTranslator.FromHtml("#FFFFFF"),
+                        IconLight = ColorTranslator.FromHtml("#DCDCE3"),
+                        PressedIconLight = ColorTranslator.FromHtml("#FFFFFF"),
+                        PressedIsBright = false,
+                        CardRadius = 2f
+                    };
+            }
+        }
+    }
+
+    private static PresetMeta GetPresetMeta(HudPreset preset)
+    {
+        foreach (var m in Presets)
+        {
+            if (m.Preset == preset) return m;
+        }
+        return Presets[0];
+    }
+
+    private static HudPreset GetNextPreset(HudPreset current)
+    {
+        for (int i = 0; i < Presets.Length; i++)
+        {
+            if (Presets[i].Preset == current)
+            {
+                return Presets[(i + 1) % Presets.Length].Preset;
+            }
+        }
+        return HudPreset.Studio;
+    }
+
+    private static bool TryParsePreset(string raw, out HudPreset preset)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant().Replace(" ", "").Replace("-", "").Replace("_", "");
+        switch (s)
+        {
+            case "studio":
+            case "studiopro":
+                preset = HudPreset.Studio;
+                return true;
+            case "instrument":
+            case "tactile":
+            case "tactileinstrument":
+                preset = HudPreset.Instrument;
+                return true;
+            case "avionics":
+            case "avionicshud":
+            case "hud":
+                preset = HudPreset.Avionics;
+                return true;
+            case "monolith":
+            case "monolitholed":
+            case "oled":
+                preset = HudPreset.Monolith;
+                return true;
+            default:
+                preset = HudPreset.Studio;
+                return false;
+        }
+    }
+
+    private static HudPreset ReadPresetFromFile(string path)
+    {
+        lock (ThemeFileLock)
+        {
+            if (!File.Exists(path)) return HudPreset.Studio;
+            try
+            {
+                foreach (var raw in File.ReadAllLines(path))
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    if (string.Equals(key, "preset", StringComparison.OrdinalIgnoreCase))
+                    {
+                        HudPreset parsed;
+                        if (TryParsePreset(line.Substring(eq + 1), out parsed))
+                        {
+                            return parsed;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return HudPreset.Studio;
+        }
+    }
+
+    private static void UpdatePresetInThemeFile(HudPreset preset, bool commentOutOverrides)
+    {
+        string id = GetPresetMeta(preset).Id;
+        lock (ThemeFileLock)
+        {
+            try
+            {
+                var outLines = new List<string>();
+                bool wrotePreset = false;
+
+                if (File.Exists(ThemePath))
+                {
+                    foreach (var raw in File.ReadAllLines(ThemePath))
+                    {
+                        string trimmed = raw.Trim();
+                        int eq = trimmed.IndexOf('=');
+                        if (!trimmed.StartsWith("#") && !trimmed.StartsWith(";") && eq > 0)
+                        {
+                            string key = trimmed.Substring(0, eq).Trim();
+                            if (string.Equals(key, "preset", StringComparison.OrdinalIgnoreCase))
+                            {
+                                outLines.Add("Preset=" + id);
+                                wrotePreset = true;
+                                continue;
+                            }
+                            if (commentOutOverrides && IsColorOverrideKey(key))
+                            {
+                                outLines.Add("#" + trimmed);
+                                continue;
+                            }
+                        }
+                        outLines.Add(raw);
+                    }
+                }
+
+                if (!wrotePreset)
+                {
+                    var header = new List<string>
+                    {
+                        "# SME Orbital HUD Configuration",
+                        "# Available presets: studio | instrument | avionics | monolith",
+                        "Preset=" + id
+                    };
+                    if (outLines.Count > 0)
+                    {
+                        header.Add("");
+                        header.AddRange(outLines);
+                    }
+                    outLines = header;
+                }
+
+                File.WriteAllLines(ThemePath, outLines.ToArray(), Encoding.UTF8);
+            }
+            catch (Exception ex)
+            {
+                LogError("UpdatePresetInThemeFile error: " + ex.Message);
+            }
+        }
+    }
+
+    private static bool IsColorOverrideKey(string key)
+    {
+        switch (key.ToLowerInvariant())
+        {
+            case "canvascolor":
+            case "headercolor":
+            case "headerbordercolor":
+            case "headertextcolor":
+            case "accentcolor":
+            case "cardtopcolor":
+            case "cardbottomcolor":
+            case "cardbordercolor":
+            case "cardtophighlightcolor":
+            case "cardemptycolor":
+            case "cardemptybordercolor":
+            case "cardpressedtopcolor":
+            case "cardpressedbottomcolor":
+            case "cardpressedbordercolor":
+            case "textcolor":
+            case "iconlightcolor":
+                return true;
+            default:
+                return false;
+        }
     }
 
     private static Theme GetTheme()
@@ -527,13 +1229,51 @@ internal static class Program
             return _cachedTheme;
         }
 
-        _themeDirty = false;
-        var theme = new Theme();
-        if (File.Exists(ThemePath))
+        lock (ThemeFileLock)
         {
-            try
+            if (!_themeDirty && _cachedTheme != null)
             {
-                foreach (var raw in File.ReadAllLines(ThemePath))
+                return _cachedTheme;
+            }
+
+            _themeDirty = false;
+            string[] lines = null;
+            if (File.Exists(ThemePath))
+            {
+                try
+                {
+                    _lastThemeWriteUtc = File.GetLastWriteTimeUtc(ThemePath);
+                    lines = File.ReadAllLines(ThemePath);
+                }
+                catch { }
+            }
+
+            HudPreset preset = HudPreset.Studio;
+            if (lines != null)
+            {
+                foreach (var raw in lines)
+                {
+                    string line = raw.Trim();
+                    if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = line.Substring(0, eq).Trim();
+                    if (string.Equals(key, "preset", StringComparison.OrdinalIgnoreCase))
+                    {
+                        HudPreset parsed;
+                        if (TryParsePreset(line.Substring(eq + 1), out parsed))
+                        {
+                            preset = parsed;
+                        }
+                        break;
+                    }
+                }
+            }
+
+            var theme = Theme.FromPreset(preset);
+            if (lines != null)
+            {
+                foreach (var raw in lines)
                 {
                     string line = raw.Trim();
                     if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
@@ -550,7 +1290,10 @@ internal static class Program
                         case "headercolor": theme.Header = c; break;
                         case "headerbordercolor": theme.HeaderBorder = c; break;
                         case "headertextcolor": theme.HeaderText = c; break;
-                        case "accentcolor": theme.Accent = c; break;
+                        case "accentcolor":
+                            theme.Accent = c;
+                            theme.TrayAccent = c;
+                            break;
                         case "cardtopcolor": theme.CardTop = c; break;
                         case "cardbottomcolor": theme.CardBottom = c; break;
                         case "cardbordercolor": theme.CardBorder = c; break;
@@ -565,11 +1308,10 @@ internal static class Program
                     }
                 }
             }
-            catch { }
-        }
 
-        _cachedTheme = theme;
-        return theme;
+            _cachedTheme = theme;
+            return theme;
+        }
     }
 
     private static void RenderAndWriteTiff(bool forceProfileRefresh)
@@ -580,6 +1322,7 @@ internal static class Program
         {
             AssetCache.Clear();
             InvalidateBaseBitmap();
+            SyncTrayWithTheme(theme);
         }
 
         bool transientReadFailure;
@@ -592,8 +1335,8 @@ internal static class Program
 
         var evtProf = _latestEventProfile;
         string extraProfileKey = evtProf != null ? (evtProf.InfoLine + "|" + evtProf.Name) : "";
-        string baseKey = state.BuildBaseKey(extraProfileKey);
-        string stateKey = state.BuildStateKey(extraProfileKey);
+        string baseKey = state.BuildBaseKey(extraProfileKey) + "|" + theme.Preset;
+        string stateKey = state.BuildStateKey(extraProfileKey) + "|" + theme.Preset;
 
         if (!forceProfileRefresh && !themeWasDirty && _lastWrittenTiff != null && string.Equals(stateKey, _lastRenderedStateKey, StringComparison.Ordinal))
         {
@@ -620,6 +1363,7 @@ internal static class Program
                 PrepareGraphics(g);
                 g.Clear(theme.Canvas);
                 DrawHeader(g, state, assets, theme);
+                DrawChromeGuides(g, theme);
                 DrawKeyDeck(g, state, assets, theme, drawOnlyPressed: false);
             }
             _cachedBaseBitmap = baseBmp;
@@ -681,6 +1425,35 @@ internal static class Program
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
     }
 
+    private static void DrawChromeGuides(Graphics g, Theme theme)
+    {
+        if (theme.ShowCenterTick)
+        {
+            using (var p = new Pen(Color.FromArgb(34, 34, 42), 1f))
+            {
+                g.DrawLine(p, 320f, 34f, 320f, 144f);
+            }
+        }
+
+        if (theme.Preset == HudPreset.Avionics)
+        {
+            using (var p = new Pen(Color.FromArgb(37, 55, 75), 1f))
+            {
+                DrawBankBrackets(g, p, 3.5f, 30.5f, 316.5f, 147f);
+                DrawBankBrackets(g, p, 323.5f, 30.5f, 636.5f, 147f);
+            }
+        }
+    }
+
+    private static void DrawBankBrackets(Graphics g, Pen p, float l, float t, float r, float b)
+    {
+        const float arm = 6f;
+        g.DrawLines(p, new[] { new PointF(l + arm, t), new PointF(l, t), new PointF(l, t + arm) });
+        g.DrawLines(p, new[] { new PointF(r - arm, t), new PointF(r, t), new PointF(r, t + arm) });
+        g.DrawLines(p, new[] { new PointF(l + arm, b), new PointF(l, b), new PointF(l, b - arm) });
+        g.DrawLines(p, new[] { new PointF(r - arm, b), new PointF(r, b), new PointF(r, b - arm) });
+    }
+
     private static void DrawHeader(Graphics g, HudState state, CachedAppAssets assets, Theme theme)
     {
         using (var hdrBrush = new SolidBrush(theme.Header))
@@ -691,43 +1464,204 @@ internal static class Program
         {
             g.DrawLine(divPen, 0, 27, 640, 27);
         }
-        using (var accBrush = new SolidBrush(theme.Accent))
-        {
-            g.FillRectangle(accBrush, 0, 0, 3, 27);
-        }
 
         int textLeft = 10;
-        if (assets.AppIcon != null)
+        if (theme.Preset == HudPreset.Instrument)
         {
-            g.DrawImage(assets.AppIcon, new Rectangle(9, 4, 19, 19));
-            textLeft = 34;
+            using (var mark = new SolidBrush(theme.Accent))
+            {
+                g.FillRectangle(mark, 7, 7, 3, 13);
+            }
+            textLeft = 16;
+            if (assets.AppIcon != null)
+            {
+                g.DrawImage(assets.AppIcon, new Rectangle(15, 4, 18, 18));
+                textLeft = 38;
+            }
+        }
+        else if (theme.Preset == HudPreset.Avionics)
+        {
+            using (var p = new Pen(theme.Accent, 1.5f))
+            {
+                g.DrawLines(p, new[] { new PointF(11f, 6f), new PointF(7f, 6f), new PointF(7f, 21f), new PointF(11f, 21f) });
+            }
+            textLeft = 15;
+            if (assets.AppIcon != null)
+            {
+                g.DrawImage(assets.AppIcon, new Rectangle(14, 4, 18, 18));
+                textLeft = 37;
+            }
+        }
+        else if (theme.Preset == HudPreset.Studio)
+        {
+            using (var mark = new SolidBrush(theme.Accent))
+            {
+                g.FillRectangle(mark, 0, 0, 2, 27);
+            }
+            if (assets.AppIcon != null)
+            {
+                g.DrawImage(assets.AppIcon, new Rectangle(9, 4, 18, 18));
+                textLeft = 33;
+            }
+        }
+        else
+        {
+            if (assets.AppIcon != null)
+            {
+                g.DrawImage(assets.AppIcon, new Rectangle(9, 4, 18, 18));
+                textLeft = 33;
+            }
         }
 
-        int pillY = 5;
-        int pillH = 17;
-        int rightX = 633;
-        int domW = 36;
-        int panW = 34;
-        int rotW = 34;
-        int gap = 4;
+        int rightLimit = DrawHeaderIndicators(g, state, theme);
 
-        DrawStatusPill(g, rightX - domW, pillY, domW, pillH, "DOM", state.Dom,
-            Color.FromArgb(46, 33, 15), Color.FromArgb(245, 158, 11), Color.FromArgb(253, 230, 138));
-        rightX -= domW + gap;
-        DrawStatusPill(g, rightX - panW, pillY, panW, pillH, "PAN", state.Pan,
-            Color.FromArgb(14, 46, 36), Color.FromArgb(52, 211, 153), Color.FromArgb(167, 243, 208));
-        rightX -= panW + gap;
-        DrawStatusPill(g, rightX - rotW, pillY, rotW, pillH, "ROT", state.Rot,
-            Color.FromArgb(13, 43, 62), theme.Accent, Color.FromArgb(186, 230, 253));
-        rightX -= 10;
+        string titleText = assets.DisplayTitle;
+        Font titleFont;
+        if (theme.Preset == HudPreset.Instrument)
+        {
+            titleText = titleText.ToUpperInvariant();
+            titleFont = new Font("Consolas", 9.0f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point);
+        }
+        else if (theme.Preset == HudPreset.Avionics)
+        {
+            titleText = titleText.ToUpperInvariant();
+            titleFont = new Font("Bahnschrift", 9.5f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point);
+        }
+        else
+        {
+            titleFont = new Font("Segoe UI Semibold", 9.25f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point);
+        }
 
-        using (var font = new Font("Segoe UI Semibold", 9.5f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point))
+        using (titleFont)
         using (var brush = new SolidBrush(theme.HeaderText))
         using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center })
         {
-            var titleRect = new RectangleF(textLeft, 1, Math.Max(80, rightX - textLeft), 25);
-            g.DrawString(assets.DisplayTitle, font, brush, titleRect, sf);
+            if (theme.Preset == HudPreset.Avionics)
+            {
+                SizeF measured = g.MeasureString(titleText, titleFont, 420, sf);
+                var titleRect = new RectangleF(textLeft, 1, Math.Min(measured.Width + 4f, Math.Max(60, rightLimit - textLeft)), 25);
+                g.DrawString(titleText, titleFont, brush, titleRect, sf);
+
+                float badgeX = titleRect.Right + 8f;
+                if (badgeX + 56f < rightLimit)
+                {
+                    using (var tagFont = new Font("Consolas", 7.0f, System.Drawing.FontStyle.Regular, GraphicsUnit.Point))
+                    using (var tagBrush = new SolidBrush(Color.FromArgb(90, 113, 138)))
+                    {
+                        g.DrawString("PID:C633", tagFont, tagBrush, new RectangleF(badgeX, 2f, rightLimit - badgeX, 23f), sf);
+                    }
+                }
+            }
+            else
+            {
+                var titleRect = new RectangleF(textLeft, 1, Math.Max(80, rightLimit - textLeft), 25);
+                g.DrawString(titleText, titleFont, brush, titleRect, sf);
+            }
         }
+    }
+
+    private static int DrawHeaderIndicators(Graphics g, HudState state, Theme theme)
+    {
+        if (theme.Preset == HudPreset.Instrument)
+        {
+            int rx = 632;
+            rx = DrawLedFlag(g, rx, "DOM", state.Dom, ColorTranslator.FromHtml("#F59E0B"), ColorTranslator.FromHtml("#F0EFEA"));
+            rx = DrawLedFlag(g, rx - 8, "PAN", state.Pan, ColorTranslator.FromHtml("#F0EFEA"), ColorTranslator.FromHtml("#F0EFEA"));
+            rx = DrawLedFlag(g, rx - 8, "ROT", state.Rot, theme.Accent, ColorTranslator.FromHtml("#F0EFEA"));
+            return rx - 10;
+        }
+
+        if (theme.Preset == HudPreset.Monolith)
+        {
+            int rx = 632;
+            rx = DrawLetterFlag(g, rx, "D", state.Dom);
+            rx = DrawLetterFlag(g, rx - 10, "P", state.Pan);
+            rx = DrawLetterFlag(g, rx - 10, "R", state.Rot);
+            return rx - 12;
+        }
+
+        if (theme.Preset == HudPreset.Avionics)
+        {
+            int rx = 633;
+            int gap = 4;
+            rx = DrawTagBox(g, rx - 35, 5, 35, 17, "DOM", state.Dom,
+                Color.FromArgb(46, 28, 12), theme.Accent, Color.FromArgb(255, 224, 166), chamfer: true);
+            rx = DrawTagBox(g, rx - 34 - gap, 5, 34, 17, "PAN", state.Pan,
+                Color.FromArgb(14, 42, 34), Color.FromArgb(52, 211, 153), Color.FromArgb(167, 243, 208), chamfer: true);
+            rx = DrawTagBox(g, rx - 34 - gap, 5, 34, 17, "ROT", state.Rot,
+                Color.FromArgb(42, 30, 10), theme.Accent, Color.FromArgb(255, 219, 153), chamfer: true);
+            return rx - 10;
+        }
+
+        // Studio Pro compact square tags
+        int sx = 633;
+        int sgap = 4;
+        sx = DrawTagBox(g, sx - 34, 5, 34, 17, "DOM", state.Dom,
+            Color.FromArgb(62, 47, 26), Color.FromArgb(168, 123, 50), Color.FromArgb(245, 212, 150), chamfer: false);
+        sx = DrawTagBox(g, sx - 33 - sgap, 5, 33, 17, "PAN", state.Pan,
+            Color.FromArgb(30, 58, 50), Color.FromArgb(61, 133, 110), Color.FromArgb(182, 236, 218), chamfer: false);
+        sx = DrawTagBox(g, sx - 33 - sgap, 5, 33, 17, "ROT", state.Rot,
+            Color.FromArgb(38, 56, 80), Color.FromArgb(84, 134, 198), Color.FromArgb(220, 234, 250), chamfer: false);
+        return sx - 10;
+    }
+
+    private static int DrawLedFlag(Graphics g, int rightEdge, string label, bool active, Color dotActive, Color textActive)
+    {
+        const int width = 34;
+        int left = rightEdge - width;
+        Color dot = active ? dotActive : Color.FromArgb(40, 40, 48);
+        Color fg = active ? textActive : Color.FromArgb(74, 74, 86);
+
+        using (var db = new SolidBrush(dot))
+        {
+            g.FillEllipse(db, left, 11f, 5f, 5f);
+        }
+        using (var font = new Font("Consolas", 7.25f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point))
+        using (var tb = new SolidBrush(fg))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+        {
+            g.DrawString(label, font, tb, new RectangleF(left + 7f, 1f, width - 6f, 25f), sf);
+        }
+        return left;
+    }
+
+    private static int DrawLetterFlag(Graphics g, int rightEdge, string letter, bool active)
+    {
+        const int width = 12;
+        int left = rightEdge - width;
+        Color fg = active ? Color.FromArgb(245, 245, 247) : Color.FromArgb(46, 49, 59);
+        using (var font = new Font("Segoe UI", 8.0f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point))
+        using (var tb = new SolidBrush(fg))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            g.DrawString(letter, font, tb, new RectangleF(left, 1f, width, 25f), sf);
+        }
+        return left;
+    }
+
+    private static int DrawTagBox(Graphics g, int x, int y, int w, int h, string text, bool active, Color activeFill, Color activeBorder, Color activeText, bool chamfer)
+    {
+        var rect = new RectangleF(x, y, w, h);
+        Color fill = active ? activeFill : Color.FromArgb(26, 26, 31);
+        Color border = active ? activeBorder : Color.FromArgb(44, 44, 52);
+        Color fg = active ? activeText : Color.FromArgb(92, 92, 104);
+
+        using (var path = chamfer ? ChamferRect(rect, 3f) : RoundedRect(rect, 1.5f))
+        using (var b = new SolidBrush(fill))
+        using (var p = new Pen(border, 1f))
+        {
+            g.FillPath(b, path);
+            g.DrawPath(p, path);
+        }
+
+        string fontName = chamfer ? "Bahnschrift" : "Segoe UI";
+        using (var font = new Font(fontName, 7.0f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point))
+        using (var tb = new SolidBrush(fg))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            g.DrawString(text, font, tb, new RectangleF(x, y + 0.5f, w, h), sf);
+        }
+        return x;
     }
 
     private static string FormatAppTitle(string raw)
@@ -743,29 +1677,6 @@ internal static class Program
             s = char.ToUpperInvariant(s[0]) + s.Substring(1);
         }
         return s;
-    }
-
-    private static void DrawStatusPill(Graphics g, int x, int y, int w, int h, string text, bool active, Color activeFill, Color activeBorder, Color activeText)
-    {
-        var rect = new RectangleF(x, y, w, h);
-        Color fill = active ? activeFill : Color.FromArgb(19, 24, 34);
-        Color border = active ? activeBorder : Color.FromArgb(34, 43, 60);
-        Color fg = active ? activeText : Color.FromArgb(88, 102, 126);
-
-        using (var path = RoundedRect(rect, 4f))
-        using (var b = new SolidBrush(fill))
-        using (var p = new Pen(border, 1f))
-        {
-            g.FillPath(b, path);
-            g.DrawPath(p, path);
-        }
-
-        using (var font = new Font("Segoe UI", 7.0f, System.Drawing.FontStyle.Bold, GraphicsUnit.Point))
-        using (var tb = new SolidBrush(fg))
-        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-        {
-            g.DrawString(text, font, tb, new RectangleF(x, y + 0.5f, w, h), sf);
-        }
     }
 
     private static void DrawKeyDeck(Graphics g, HudState state, CachedAppAssets assets, Theme theme, bool drawOnlyPressed)
@@ -806,16 +1717,22 @@ internal static class Program
             }
         }
 
-        using (var path = RoundedRect(rect, 6f))
+        using (var path = theme.UseChamfer ? ChamferRect(rect, theme.CardRadius) : RoundedRect(rect, theme.CardRadius))
         {
             if (isEmpty)
             {
                 using (var b = new SolidBrush(theme.CardEmpty))
-                using (var p = new Pen(theme.CardEmptyBorder, 1f))
                 {
                     g.FillPath(b, path);
-                    g.DrawPath(p, path);
                 }
+                if (!theme.BorderlessCards)
+                {
+                    using (var p = new Pen(theme.CardEmptyBorder, 1f))
+                    {
+                        g.DrawPath(p, path);
+                    }
+                }
+                DrawKeyIndexTag(g, rect, vKey, theme, isEmpty: true, isPressed: false);
                 return;
             }
 
@@ -823,21 +1740,31 @@ internal static class Program
             Color botC = isPressed ? theme.CardPressedBottom : theme.CardBottom;
             Color brdC = isPressed ? theme.CardPressedBorder : theme.CardBorder;
 
-            using (var grad = new LinearGradientBrush(rect, topC, botC, LinearGradientMode.Vertical))
-            using (var pen = new Pen(brdC, isPressed ? 1.4f : 1f))
+            if (topC == botC)
             {
-                g.FillPath(grad, path);
-                g.DrawPath(pen, path);
+                using (var solid = new SolidBrush(topC))
+                {
+                    g.FillPath(solid, path);
+                }
+            }
+            else
+            {
+                using (var grad = new LinearGradientBrush(rect, topC, botC, LinearGradientMode.Vertical))
+                {
+                    g.FillPath(grad, path);
+                }
             }
 
-            if (!isPressed)
+            if (!theme.BorderlessCards || isPressed)
             {
-                using (var hiPen = new Pen(theme.CardTopHighlight, 1f))
+                using (var pen = new Pen(brdC, isPressed ? 1.4f : 1f))
                 {
-                    g.DrawLine(hiPen, rect.X + 6, rect.Y + 1, rect.Right - 6, rect.Y + 1);
+                    g.DrawPath(pen, path);
                 }
             }
         }
+
+        DrawKeyIndexTag(g, rect, vKey, theme, isEmpty: false, isPressed: isPressed);
 
         bool showText = !string.Equals(state.ButtonStyle, "IconsOnly", StringComparison.OrdinalIgnoreCase)
                         && !string.IsNullOrWhiteSpace(label);
@@ -857,13 +1784,20 @@ internal static class Program
 
         if (showText)
         {
-            Color fg = isPressed ? Color.White : theme.Text;
-            float fontSize = label.Length > 15 ? 7.25f : 7.75f;
+            Color fg = isPressed ? theme.PressedText : theme.Text;
+            float fontSize = label.Length > 15 ? 7.1f : 7.65f;
+            string fontFamily = theme.Preset == HudPreset.Avionics ? "Bahnschrift"
+                              : theme.Preset == HudPreset.Instrument ? "Segoe UI"
+                              : "Segoe UI";
+            System.Drawing.FontStyle fontStyle = (isPressed && theme.PressedIsBright)
+                ? System.Drawing.FontStyle.Bold
+                : System.Drawing.FontStyle.Regular;
+
             RectangleF textRect = showIcon
                 ? new RectangleF(rect.X + 3f, rect.Y + 31f, rect.Width - 6f, 19f)
                 : new RectangleF(rect.X + 5f, rect.Y + 4f, rect.Width - 10f, rect.Height - 8f);
 
-            using (var font = new Font("Segoe UI", fontSize, System.Drawing.FontStyle.Regular, GraphicsUnit.Point))
+            using (var font = new Font(fontFamily, fontSize, fontStyle, GraphicsUnit.Point))
             using (var tb = new SolidBrush(fg))
             using (var sf = new StringFormat
             {
@@ -878,7 +1812,24 @@ internal static class Program
         }
     }
 
-    private static Bitmap RecolorIconForDarkMode(Image source, Color lightTarget)
+    private static void DrawKeyIndexTag(Graphics g, RectangleF rect, string vKey, Theme theme, bool isEmpty, bool isPressed)
+    {
+        if (!theme.ShowKeyNumbers) return;
+        string num;
+        if (!KeyNumbers.TryGetValue(vKey, out num)) return;
+
+        Color tagColor = isPressed
+            ? Color.FromArgb(95, 22, 10)
+            : (isEmpty ? Color.FromArgb(46, 46, 54) : Color.FromArgb(78, 78, 90));
+
+        using (var font = new Font("Consolas", 6.25f, System.Drawing.FontStyle.Regular, GraphicsUnit.Point))
+        using (var tb = new SolidBrush(tagColor))
+        {
+            g.DrawString(num, font, tb, rect.X + 3.5f, rect.Y + 2.5f);
+        }
+    }
+
+    private static Bitmap RecolorIcon(Image source, Color strokeTarget, bool brightBg, Color brightHighlight)
     {
         var bmp = new Bitmap(source.Width, source.Height, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
@@ -906,22 +1857,42 @@ internal static class Program
 
             if (diff <= 30)
             {
-                if (lum < 155.0)
+                if (!brightBg)
                 {
-                    double t = 1.0 - (lum / 155.0) * 0.28;
-                    px[i] = ClampByte(lightTarget.B * t);
-                    px[i + 1] = ClampByte(lightTarget.G * t);
-                    px[i + 2] = ClampByte(lightTarget.R * t);
+                    if (lum < 155.0)
+                    {
+                        double t = 1.0 - (lum / 155.0) * 0.28;
+                        px[i] = ClampByte(strokeTarget.B * t);
+                        px[i + 1] = ClampByte(strokeTarget.G * t);
+                        px[i + 2] = ClampByte(strokeTarget.R * t);
+                    }
+                    else
+                    {
+                        double shade = 44.0 + ((lum - 155.0) / 100.0) * 48.0;
+                        px[i] = ClampByte(shade + 16);
+                        px[i + 1] = ClampByte(shade + 6);
+                        px[i + 2] = ClampByte(shade);
+                    }
                 }
                 else
                 {
-                    double shade = 44.0 + ((lum - 155.0) / 100.0) * 48.0;
-                    px[i] = ClampByte(shade + 16);
-                    px[i + 1] = ClampByte(shade + 6);
-                    px[i + 2] = ClampByte(shade);
+                    if (lum < 155.0)
+                    {
+                        double t = (lum / 155.0) * 0.24;
+                        px[i] = ClampByte(strokeTarget.B + (255 - strokeTarget.B) * t);
+                        px[i + 1] = ClampByte(strokeTarget.G + (255 - strokeTarget.G) * t);
+                        px[i + 2] = ClampByte(strokeTarget.R + (255 - strokeTarget.R) * t);
+                    }
+                    else
+                    {
+                        double t = 0.72 + ((lum - 155.0) / 100.0) * 0.28;
+                        px[i] = ClampByte(brightHighlight.B * t);
+                        px[i + 1] = ClampByte(brightHighlight.G * t);
+                        px[i + 2] = ClampByte(brightHighlight.R * t);
+                    }
                 }
             }
-            else if (lum < 75.0)
+            else if (!brightBg && lum < 75.0)
             {
                 double boost = 75.0 / Math.Max(lum, 1.0);
                 px[i] = ClampByte(b * boost);
@@ -954,6 +1925,23 @@ internal static class Program
         return path;
     }
 
+    private static GraphicsPath ChamferRect(RectangleF r, float c)
+    {
+        var path = new GraphicsPath();
+        path.AddPolygon(new[]
+        {
+            new PointF(r.X + c, r.Y),
+            new PointF(r.Right - c, r.Y),
+            new PointF(r.Right, r.Y + c),
+            new PointF(r.Right, r.Bottom - c),
+            new PointF(r.Right - c, r.Bottom),
+            new PointF(r.X + c, r.Bottom),
+            new PointF(r.X, r.Bottom - c),
+            new PointF(r.X, r.Y + c)
+        });
+        return path;
+    }
+
     private static byte[] EncodeUncompressedTiff(Bitmap bmp)
     {
         ImageCodecInfo tiffCodec = null;
@@ -968,7 +1956,7 @@ internal static class Program
         using (var ms = new MemoryStream())
         using (var ep = new EncoderParameters(1))
         {
-            ep.Param[0] = new EncoderParameter(Encoder.Compression, (long)EncoderValue.CompressionNone);
+            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Compression, (long)EncoderValue.CompressionNone);
             bmp.Save(ms, tiffCodec, ep);
             return ms.ToArray();
         }

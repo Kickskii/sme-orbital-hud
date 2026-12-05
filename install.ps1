@@ -31,7 +31,16 @@ Copy-Item -Path (Join-Path $stageDir 'SpaceMouseDarkMode.exe') -Destination (Joi
 Remove-Item -Path (Join-Path $InstallDir '3DxVirtualLCD.dll') -Force -ErrorAction SilentlyContinue
 
 $themeDest = Join-Path $InstallDir 'theme.ini'
-if ($ForceTheme -or -not (Test-Path $themeDest)) {
+$upgradeLegacyTheme = $false
+if ((Test-Path $themeDest) -and -not $ForceTheme) {
+    $existingContent = Get-Content -Path $themeDest -Raw -ErrorAction SilentlyContinue
+    if ($existingContent -and ($existingContent -notmatch '(?m)^\s*Preset\s*=')) {
+        Copy-Item -Path $themeDest -Destination "$themeDest.bak" -Force
+        $upgradeLegacyTheme = $true
+        Write-Host 'Backed up legacy theme.ini to theme.ini.bak and upgraded to Studio Pro preset.' -ForegroundColor Yellow
+    }
+}
+if ($ForceTheme -or $upgradeLegacyTheme -or -not (Test-Path $themeDest)) {
     Copy-Item -Path (Join-Path $PSScriptRoot 'theme.ini') -Destination $themeDest -Force
 }
 
