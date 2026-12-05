@@ -1466,51 +1466,10 @@ internal static class Program
         }
 
         int textLeft = 10;
-        if (theme.Preset == HudPreset.Instrument)
+        if (assets.AppIcon != null)
         {
-            using (var mark = new SolidBrush(theme.Accent))
-            {
-                g.FillRectangle(mark, 7, 7, 3, 13);
-            }
-            textLeft = 16;
-            if (assets.AppIcon != null)
-            {
-                g.DrawImage(assets.AppIcon, new Rectangle(15, 4, 18, 18));
-                textLeft = 38;
-            }
-        }
-        else if (theme.Preset == HudPreset.Avionics)
-        {
-            using (var p = new Pen(theme.Accent, 1.5f))
-            {
-                g.DrawLines(p, new[] { new PointF(11f, 6f), new PointF(7f, 6f), new PointF(7f, 21f), new PointF(11f, 21f) });
-            }
-            textLeft = 15;
-            if (assets.AppIcon != null)
-            {
-                g.DrawImage(assets.AppIcon, new Rectangle(14, 4, 18, 18));
-                textLeft = 37;
-            }
-        }
-        else if (theme.Preset == HudPreset.Studio)
-        {
-            using (var mark = new SolidBrush(theme.Accent))
-            {
-                g.FillRectangle(mark, 0, 0, 2, 27);
-            }
-            if (assets.AppIcon != null)
-            {
-                g.DrawImage(assets.AppIcon, new Rectangle(9, 4, 18, 18));
-                textLeft = 33;
-            }
-        }
-        else
-        {
-            if (assets.AppIcon != null)
-            {
-                g.DrawImage(assets.AppIcon, new Rectangle(9, 4, 18, 18));
-                textLeft = 33;
-            }
+            g.DrawImage(assets.AppIcon, new Rectangle(9, 4, 18, 18));
+            textLeft = 33;
         }
 
         int rightLimit = DrawHeaderIndicators(g, state, theme);

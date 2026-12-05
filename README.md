@@ -1,22 +1,31 @@
 # SME Orbital HUD (`sme-orbital-hud`)
 
-A lightweight, custom `640×150` dark-mode LCD HUD for the **3Dconnexion SpaceMouse Enterprise** on Windows, featuring **four switchable hardware UI presets** and a **System Tray switcher**.
+A lightweight, custom `640×150` dark-mode LCD HUD for the **3Dconnexion SpaceMouse Enterprise** on Windows, featuring **four switchable hardware UI presets** (with **Studio Pro** as default) and a **System Tray switcher**.
 
 Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows CAD/3D apps rely on), this runs alongside `3DxService.exe`, reads active app profiles and icons via 3Dconnexion's own `TDx.FocusAppProfile` + `LCDCfg.xml`, and renders directly into `sp3.lcdcfg.tiff` (`CWinUSBLCDMgr` pushes it to the hardware display).
 
-## Hardware UI Presets
+## Screenshots (Studio Pro Default)
 
-| Preset | Preview | Style |
+| Profile | Preview |
+| :--- | :--- |
+| **ZBrush** | ![ZBrush Studio Pro](docs/screenshots/zbrush.png) |
+| **ZBrush (Key Pressed)** | ![ZBrush Studio Pro Pressed](docs/screenshots/zbrush-pressed.png) |
+| **Adobe Substance 3D Painter** | ![Substance 3D Painter Studio Pro](docs/screenshots/substance-painter.png) |
+| **Windows Explorer** | ![Windows Explorer Studio Pro](docs/screenshots/windows-explorer.png) |
+
+## Included Hardware UI Presets
+
+| Preset | ZBrush Preview | Style |
 | :--- | :--- | :--- |
-| **Studio Pro** *(default)* | ![Studio Pro](docs/screenshots/preset-studio.png) | Matte charcoal (`#161619`), flat `1px`-bordered keycaps, steel-blue `#3E6CA8` active highlight, compact `ROT`/`PAN`/`DOM` tags. |
-| **Tactile Instrument** | ![Tactile Instrument](docs/screenshots/preset-instrument.png) | Matte carbon (`#0A0A0C`), `Consolas` uppercase header, `01`–`12` key numbering, micro-LED dots, vermilion `#FF4D2E` inversion. |
-| **Avionics HUD** | ![Avionics HUD](docs/screenshots/preset-avionics.png) | Instrument black (`#05070A`), `Bahnschrift` title + `PID:C633` tag, 45° chamfered keycaps & bank brackets, amber `#F5A623` accents. |
-| **Monolith OLED** | ![Monolith OLED](docs/screenshots/preset-monolith.png) | Pure `#000000` canvas, borderless `#111216` pads, `R P D` typographic flags, crisp `#F5F5F7` white press inversion. |
+| **Studio Pro** *(default)* | ![Studio Pro](docs/screenshots/zbrush-pressed.png) | Matte charcoal (`#161619`), flat `1px`-bordered keycaps, steel-blue `#3E6CA8` active highlight, compact `ROT`/`PAN`/`DOM` tags. |
+| **Tactile Instrument** | ![Tactile Instrument](docs/screenshots/preset-instrument.png) | Matte carbon (`#0A0A0C`), `Consolas` uppercase title, `01`–`12` key numbering, micro-LED dots, vermilion `#FF4D2E` inversion. |
+| **Avionics HUD** | ![Avionics HUD](docs/screenshots/preset-avionics.png) | Instrument black (`#05070A`), `Bahnschrift` title + `PID:C633` tag, 45° chamfered keycaps & bank brackets, amber `#F5A623` active state. |
+| **Monolith OLED** | ![Monolith OLED](docs/screenshots/preset-monolith.png) | Pure `#000000` canvas, borderless `#111216` pads, typographic `R P D` flags, crisp `#F5F5F7` white press inversion. |
 
 ## Switching Presets
 
-- **System Tray Switcher:** Click (left or right click) the **SME Orbital HUD** icon in your Windows taskbar notification area to switch between `Studio Pro`, `Tactile Instrument`, `Avionics HUD`, `Monolith OLED`, cycle presets, or open `theme.ini`. The display updates live in milliseconds.
-- **CLI / Macro Switching:** Bind a SpaceMouse button or shortcut to change presets on the running daemon:
+- **System Tray Switcher:** Left-click or right-click the **SME Orbital HUD** icon in your Windows taskbar notification area to switch between `Studio Pro`, `Tactile Instrument`, `Avionics HUD`, and `Monolith OLED`, cycle presets, or open `theme.ini`. The SpaceMouse LCD updates live in milliseconds.
+- **CLI / Macro Switching:** Bind a SpaceMouse button or shortcut to switch presets on the running daemon:
   ```powershell
   .\SpaceMouseDarkMode.exe --preset instrument
   .\SpaceMouseDarkMode.exe --next
@@ -24,8 +33,8 @@ Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows C
 - **Config File:** Edit `Preset=` (`studio | instrument | avionics | monolith`) or uncomment hex color overrides in `%LOCALAPPDATA%\3Dconnexion\DarkMode\theme.ini`.
 
 ## Features
-- **Bespoke non-generic hardware UIs:** Four purpose-built `640×150` presets tuned for CAD/3D viewports rather than glowing web cards.
-- **Smart dark-mode icon recoloring:** Automatically lifts dark monochrome outlines (`Copy`, `Cut`, `Paste`, `Undo`, `Redo`, `Select All`, etc.) while preserving colored accents and full-color app logos, plus crisp inverted shading on bright active states.
+- **Purpose-built `640×150` hardware presets:** Flat matte, chamfered, and borderless UIs designed to sit cleanly beneath CAD/DCC viewports.
+- **Smart dark-mode icon recoloring:** Automatically lifts dark monochrome outlines (`Copy`, `Cut`, `Paste`, `Undo`, `Redo`, `Select All`, etc.) while preserving colored highlights and full-color app icons.
 - **Instant key-press feedback:** Reads real-time `<Pressed>` states (`<Button><Pressed>true</Pressed>`) rather than `InfoLine.ButtonPressed` (which `3DxService.exe` keeps alive for ~1–2s), caches the unpressed `640×150` base bitmap + recolored icons per app & preset, and retries writes cleanly if `CWinUSBLCDMgr` is mid-transfer.
 - **Zero-dependency build:** Compiles on any Windows 10/11 machine with **3DxWare 10** installed using the built-in .NET Framework 4.x `csc.exe` compiler.
 
