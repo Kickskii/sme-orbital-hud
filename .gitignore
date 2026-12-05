@@ -1,0 +1,10 @@
+dist/
+*.exe
+*.dll
+*.pdb
+*.log
+*.tiff
+*.png
+.vs/
+bin/
+obj/
