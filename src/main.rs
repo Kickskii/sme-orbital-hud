@@ -215,8 +215,8 @@ fn main() {
     let native_opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("SME Orbital HUD")
-            .with_inner_size([740.0, 680.0])
-            .with_min_inner_size([680.0, 520.0])
+            .with_inner_size([980.0, 636.0])
+            .with_min_inner_size([840.0, 540.0])
             .with_icon(window_icon)
             .with_visible(!opts.minimized),
         ..Default::default()

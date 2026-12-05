@@ -13,7 +13,7 @@ use tiny_skia::{
 
 use crate::com_profile::DecodedRgba;
 use crate::lcdcfg::HudState;
-use crate::theme::{FilterStyle, HeaderFont, RgbaColor, ThemeConfig};
+use crate::theme::{DeckStyle, FilterStyle, HeaderFont, RgbaColor, ThemeConfig};
 
 pub const HUD_WIDTH: u32 = 640;
 pub const HUD_HEIGHT: u32 = 150;
@@ -130,8 +130,13 @@ impl HudRenderer {
         assets: &CachedAppRenderAssets,
         theme: &ThemeConfig,
     ) {
-        fill_rect(pixmap, 0.0, 0.0, 640.0, 27.0, theme.header);
-        stroke_line(pixmap, 0.0, 27.5, 640.0, 27.5, 1.0, theme.header_border);
+        if theme.header != theme.canvas {
+            fill_rect(pixmap, 0.0, 0.0, 640.0, 27.0, theme.header);
+            stroke_line(pixmap, 0.0, 27.5, 640.0, 27.5, 1.0, theme.header_border);
+        } else {
+            // Seamless canvas-matched header uses an architectural inset rule
+            stroke_line(pixmap, 8.0, 27.5, 632.0, 27.5, 1.0, theme.header_border);
+        }
 
         let mut text_left = 10.0f32;
         if let Some(icon) = &assets.app_icon {
@@ -173,6 +178,7 @@ impl HudRenderer {
             );
             let badge_x = text_left + title_w + 8.0;
             if badge_x + 54.0 < right_limit {
+                let badge_col = mix_color(theme.header, theme.header_text, 0.42);
                 self.draw_text(
                     pixmap,
                     "PID:C633",
@@ -183,7 +189,7 @@ impl HudRenderer {
                     "Consolas",
                     9.5,
                     Weight::NORMAL,
-                    RgbaColor::rgb(0x5A, 0x71, 0x8A),
+                    badge_col,
                     TextAlign::Left,
                     false,
                 );
@@ -215,42 +221,26 @@ impl HudRenderer {
         match theme.filter_style {
             FilterStyle::MicroLeds => {
                 let mut rx = 632.0;
-                rx = self.draw_led_flag(
-                    pixmap,
-                    rx,
-                    "DOM",
-                    state.dom,
-                    RgbaColor::rgb(0xF5, 0x9E, 0x0B),
-                    RgbaColor::rgb(0xF0, 0xEF, 0xEA),
-                );
-                rx = self.draw_led_flag(
-                    pixmap,
-                    rx - 8.0,
-                    "PAN",
-                    state.pan,
-                    RgbaColor::rgb(0xF0, 0xEF, 0xEA),
-                    RgbaColor::rgb(0xF0, 0xEF, 0xEA),
-                );
-                rx = self.draw_led_flag(
-                    pixmap,
-                    rx - 8.0,
-                    "ROT",
-                    state.rot,
-                    theme.accent,
-                    RgbaColor::rgb(0xF0, 0xEF, 0xEA),
-                );
+                rx = self.draw_led_flag(pixmap, rx, "DOM", state.dom, theme);
+                rx = self.draw_led_flag(pixmap, rx - 8.0, "PAN", state.pan, theme);
+                rx = self.draw_led_flag(pixmap, rx - 8.0, "ROT", state.rot, theme);
                 rx - 10.0
             }
             FilterStyle::LetterFlags => {
                 let mut rx = 632.0;
-                rx = self.draw_letter_flag(pixmap, rx, "D", state.dom);
-                rx = self.draw_letter_flag(pixmap, rx - 10.0, "P", state.pan);
-                rx = self.draw_letter_flag(pixmap, rx - 10.0, "R", state.rot);
+                rx = self.draw_letter_flag(pixmap, rx, "D", state.dom, theme);
+                rx = self.draw_letter_flag(pixmap, rx - 10.0, "P", state.pan, theme);
+                rx = self.draw_letter_flag(pixmap, rx - 10.0, "R", state.rot, theme);
                 rx - 12.0
             }
-            FilterStyle::ChamferTags => {
+            FilterStyle::ChamferTags | FilterStyle::SquareTags => {
+                let chamfer = theme.filter_style == FilterStyle::ChamferTags;
                 let mut rx = 633.0;
                 let gap = 4.0;
+                let active_fill = mix_color(theme.header, theme.accent, 0.22);
+                let active_border = mix_color(theme.header_border, theme.accent, 0.85);
+                let active_text = mix_color(theme.header_text, theme.accent, 0.25);
+
                 rx = self.draw_tag_box(
                     pixmap,
                     rx - 35.0,
@@ -259,10 +249,11 @@ impl HudRenderer {
                     17.0,
                     "DOM",
                     state.dom,
-                    RgbaColor::rgb(46, 28, 12),
-                    theme.accent,
-                    RgbaColor::rgb(255, 224, 166),
-                    true,
+                    theme,
+                    active_fill,
+                    active_border,
+                    active_text,
+                    chamfer,
                 );
                 rx = self.draw_tag_box(
                     pixmap,
@@ -272,10 +263,11 @@ impl HudRenderer {
                     17.0,
                     "PAN",
                     state.pan,
-                    RgbaColor::rgb(14, 42, 34),
-                    RgbaColor::rgb(52, 211, 153),
-                    RgbaColor::rgb(167, 243, 208),
-                    true,
+                    theme,
+                    active_fill,
+                    active_border,
+                    active_text,
+                    chamfer,
                 );
                 rx = self.draw_tag_box(
                     pixmap,
@@ -285,54 +277,11 @@ impl HudRenderer {
                     17.0,
                     "ROT",
                     state.rot,
-                    RgbaColor::rgb(42, 30, 10),
-                    theme.accent,
-                    RgbaColor::rgb(255, 219, 153),
-                    true,
-                );
-                rx - 10.0
-            }
-            FilterStyle::SquareTags => {
-                let mut rx = 633.0;
-                let gap = 4.0;
-                rx = self.draw_tag_box(
-                    pixmap,
-                    rx - 34.0,
-                    5.0,
-                    34.0,
-                    17.0,
-                    "DOM",
-                    state.dom,
-                    RgbaColor::rgb(62, 47, 26),
-                    RgbaColor::rgb(168, 123, 50),
-                    RgbaColor::rgb(245, 212, 150),
-                    false,
-                );
-                rx = self.draw_tag_box(
-                    pixmap,
-                    rx - 33.0 - gap,
-                    5.0,
-                    33.0,
-                    17.0,
-                    "PAN",
-                    state.pan,
-                    RgbaColor::rgb(30, 58, 50),
-                    RgbaColor::rgb(61, 133, 110),
-                    RgbaColor::rgb(182, 236, 218),
-                    false,
-                );
-                rx = self.draw_tag_box(
-                    pixmap,
-                    rx - 33.0 - gap,
-                    5.0,
-                    33.0,
-                    17.0,
-                    "ROT",
-                    state.rot,
-                    RgbaColor::rgb(38, 56, 80),
-                    RgbaColor::rgb(84, 134, 198),
-                    RgbaColor::rgb(220, 234, 250),
-                    false,
+                    theme,
+                    active_fill,
+                    active_border,
+                    active_text,
+                    chamfer,
                 );
                 rx - 10.0
             }
@@ -345,20 +294,19 @@ impl HudRenderer {
         right_edge: f32,
         label: &str,
         active: bool,
-        dot_active: RgbaColor,
-        text_active: RgbaColor,
+        theme: &ThemeConfig,
     ) -> f32 {
         const W: f32 = 34.0;
         let left = right_edge - W;
         let dot = if active {
-            dot_active
+            theme.accent
         } else {
-            RgbaColor::rgb(40, 40, 48)
+            mix_color(theme.header, theme.header_border, 0.75)
         };
         let fg = if active {
-            text_active
+            theme.header_text
         } else {
-            RgbaColor::rgb(74, 74, 86)
+            mix_color(theme.header, theme.header_text, 0.34)
         };
 
         fill_circle(pixmap, left + 2.5, 13.5, 2.5, dot);
@@ -385,13 +333,14 @@ impl HudRenderer {
         right_edge: f32,
         letter: &str,
         active: bool,
+        theme: &ThemeConfig,
     ) -> f32 {
         const W: f32 = 12.0;
         let left = right_edge - W;
         let fg = if active {
-            RgbaColor::rgb(245, 245, 247)
+            theme.header_text
         } else {
-            RgbaColor::rgb(46, 49, 59)
+            mix_color(theme.header, theme.header_text, 0.24)
         };
         self.draw_text(
             pixmap,
@@ -420,6 +369,7 @@ impl HudRenderer {
         h: f32,
         text: &str,
         active: bool,
+        theme: &ThemeConfig,
         active_fill: RgbaColor,
         active_border: RgbaColor,
         active_text: RgbaColor,
@@ -428,17 +378,17 @@ impl HudRenderer {
         let fill = if active {
             active_fill
         } else {
-            RgbaColor::rgb(26, 26, 31)
+            mix_color(theme.header, theme.card_top, 0.55)
         };
         let border = if active {
             active_border
         } else {
-            RgbaColor::rgb(44, 44, 52)
+            mix_color(theme.header, theme.header_border, 0.8)
         };
         let fg = if active {
             active_text
         } else {
-            RgbaColor::rgb(92, 92, 104)
+            mix_color(theme.header, theme.header_text, 0.34)
         };
 
         let path = if chamfer {
@@ -553,44 +503,50 @@ impl HudRenderer {
 
         if let Some(p) = &path {
             if is_empty {
-                fill_path(pixmap, p, theme.card_empty);
-                if !theme.borderless_cards {
-                    stroke_path(pixmap, p, 1.0, theme.card_empty_border);
+                if theme.deck_style != DeckStyle::HairlineMatrix {
+                    fill_path(pixmap, p, theme.card_empty);
+                    if !theme.borderless_cards {
+                        stroke_path(pixmap, p, 1.0, theme.card_empty_border);
+                    }
                 }
                 if theme.show_key_numbers {
-                    self.draw_key_index_tag(pixmap, x, y, vkey, true, false);
+                    self.draw_key_index_tag(pixmap, x, y, vkey, true, false, theme);
                 }
                 return;
             }
 
-            let top_c = if is_pressed {
-                theme.card_pressed_top
+            if theme.deck_style == DeckStyle::HairlineMatrix && !is_pressed {
+                // Hairline matrix leaves cells open on the canvas so only the matrix rules frame keys
             } else {
-                theme.card_top
-            };
-            let bot_c = if is_pressed {
-                theme.card_pressed_bottom
-            } else {
-                theme.card_bottom
-            };
-            let brd_c = if is_pressed {
-                theme.card_pressed_border
-            } else {
-                theme.card_border
-            };
+                let top_c = if is_pressed {
+                    theme.card_pressed_top
+                } else {
+                    theme.card_top
+                };
+                let bot_c = if is_pressed {
+                    theme.card_pressed_bottom
+                } else {
+                    theme.card_bottom
+                };
+                let brd_c = if is_pressed {
+                    theme.card_pressed_border
+                } else {
+                    theme.card_border
+                };
 
-            if top_c == bot_c {
-                fill_path(pixmap, p, top_c);
-            } else {
-                fill_path_vertical_gradient(pixmap, p, x, y, h, top_c, bot_c);
-            }
-            if !theme.borderless_cards || is_pressed {
-                stroke_path(pixmap, p, if is_pressed { 1.4 } else { 1.0 }, brd_c);
+                if top_c == bot_c {
+                    fill_path(pixmap, p, top_c);
+                } else {
+                    fill_path_vertical_gradient(pixmap, p, x, y, h, top_c, bot_c);
+                }
+                if !theme.borderless_cards || is_pressed {
+                    stroke_path(pixmap, p, if is_pressed { 1.4 } else { 1.0 }, brd_c);
+                }
             }
         }
 
         if theme.show_key_numbers {
-            self.draw_key_index_tag(pixmap, x, y, vkey, false, is_pressed);
+            self.draw_key_index_tag(pixmap, x, y, vkey, false, is_pressed, theme);
         }
 
         let show_text =
@@ -665,6 +621,7 @@ impl HudRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_key_index_tag(
         &mut self,
         pixmap: &mut Pixmap,
@@ -673,6 +630,7 @@ impl HudRenderer {
         vkey: &str,
         is_empty: bool,
         is_pressed: bool,
+        theme: &ThemeConfig,
     ) {
         let num = match vkey {
             "V3DK_1" => "01",
@@ -690,11 +648,11 @@ impl HudRenderer {
             _ => return,
         };
         let col = if is_pressed {
-            RgbaColor::rgb(95, 22, 10)
+            mix_color(theme.card_pressed_top, theme.pressed_text, 0.55)
         } else if is_empty {
-            RgbaColor::rgb(46, 46, 54)
+            mix_color(theme.card_empty, theme.text, 0.22)
         } else {
-            RgbaColor::rgb(78, 78, 90)
+            mix_color(theme.card_top, theme.text, 0.34)
         };
         self.draw_text(
             pixmap,
@@ -848,6 +806,17 @@ enum TextAlign {
 }
 
 fn draw_chrome_guides(pixmap: &mut Pixmap, theme: &ThemeConfig) {
+    if theme.deck_style == DeckStyle::HairlineMatrix {
+        let grid_col = mix_color(theme.canvas, theme.header_border, 0.85);
+        // Left 3x2 bank internal hairlines
+        stroke_line(pixmap, 108.0, 35.0, 108.0, 143.0, 1.0, grid_col);
+        stroke_line(pixmap, 212.0, 35.0, 212.0, 143.0, 1.0, grid_col);
+        stroke_line(pixmap, 8.0, 89.0, 312.0, 89.0, 1.0, grid_col);
+        // Right 3x2 bank internal hairlines
+        stroke_line(pixmap, 428.0, 35.0, 428.0, 143.0, 1.0, grid_col);
+        stroke_line(pixmap, 532.0, 35.0, 532.0, 143.0, 1.0, grid_col);
+        stroke_line(pixmap, 328.0, 89.0, 632.0, 89.0, 1.0, grid_col);
+    }
     if theme.show_center_tick {
         stroke_line(
             pixmap,
@@ -856,14 +825,24 @@ fn draw_chrome_guides(pixmap: &mut Pixmap, theme: &ThemeConfig) {
             320.0,
             144.0,
             1.0,
-            RgbaColor::rgb(34, 34, 42),
+            theme.header_border,
         );
     }
     if theme.show_bank_brackets {
-        let col = RgbaColor::rgb(37, 55, 75);
+        let col = mix_color(theme.header_border, theme.accent, 0.25);
         draw_bank_brackets(pixmap, 3.5, 30.5, 316.5, 147.0, col);
         draw_bank_brackets(pixmap, 323.5, 30.5, 636.5, 147.0, col);
     }
+}
+
+fn mix_color(a: RgbaColor, b: RgbaColor, t: f32) -> RgbaColor {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    RgbaColor::rgb(
+        ((a.r as f32 * inv) + (b.r as f32 * t)).round() as u8,
+        ((a.g as f32 * inv) + (b.g as f32 * t)).round() as u8,
+        ((a.b as f32 * inv) + (b.b as f32 * t)).round() as u8,
+    )
 }
 
 fn draw_bank_brackets(pixmap: &mut Pixmap, l: f32, t: f32, r: f32, b: f32, col: RgbaColor) {
@@ -1237,5 +1216,40 @@ mod tests {
         let rgba = renderer.render_frame("test", &state, &assets, &theme, true);
         assert_eq!(rgba.len(), (640 * 150 * 4) as usize);
         assert!(rgba.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn hairline_matrix_renders_distinct_from_keycaps() {
+        let mut renderer = HudRenderer::new();
+        let state = HudState::default();
+        let mut buttons = HashMap::new();
+        buttons.insert(
+            "V3DK_1".to_string(),
+            CachedButtonRender {
+                label: "Undo".to_string(),
+                normal_icon: None,
+                pressed_icon: None,
+            },
+        );
+        let assets = CachedAppRenderAssets {
+            display_title: "ZBrush".to_string(),
+            app_icon: None,
+            buttons,
+        };
+        let studio = renderer.render_frame(
+            "studio",
+            &state,
+            &assets,
+            &ThemeConfig::from_preset(crate::theme::PresetId::Studio),
+            true,
+        );
+        let monolith = renderer.render_frame(
+            "monolith",
+            &state,
+            &assets,
+            &ThemeConfig::from_preset(crate::theme::PresetId::Monolith),
+            true,
+        );
+        assert_ne!(studio, monolith);
     }
 }

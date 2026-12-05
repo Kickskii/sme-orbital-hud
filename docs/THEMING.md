@@ -1,118 +1,88 @@
-# Custom Theming Guide — SME Orbital HUD
+# Custom Themes
 
-SME Orbital HUD stores your active configuration and shareable custom themes as plain TOML files inside `%LOCALAPPDATA%\3Dconnexion\DarkMode\`.
+All presets and live overrides serialize to plain TOML in `%LOCALAPPDATA%\3Dconnexion\DarkMode\`:
 
-You can edit themes visually inside the app's **Color Palette** and **Layout & Typography** tabs, or author and share `.toml` theme files directly.
+- `state.toml` holds `active_preset`, `active_custom_name`, `startup_enabled`, `first_run_completed`, and your working `[theme]` table.
+- `themes/*.toml` holds named custom themes saved from the preset rail or imported from disk.
+- `theme.ini` (legacy v1 format) is migrated once automatically on first run if `state.toml` is missing.
 
----
+Edit themes live in the desktop workbench (**Quick tune** adjusts the four core surfaces, deck layout, fonts, and flags; **All colors** exposes all 19 hex keys) or author a `.toml` file directly.
 
-## File Locations
+## Reference theme file
 
-| Path | Purpose |
-| :--- | :--- |
-| `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml` | Active preset/custom selection, startup preference, first-run flag, and working `[theme]` overrides. Persisted automatically across restarts and reboots. |
-| `%LOCALAPPDATA%\3Dconnexion\DarkMode\themes\*.toml` | Saved named custom themes created via **Save Custom Theme** or **File → Import Theme**. |
-| `%LOCALAPPDATA%\3Dconnexion\DarkMode\theme.ini` | Legacy v1 config file. Automatically imported once on first launch if `state.toml` does not exist yet. |
-
----
-
-## Built-In Presets
-
-| ID | Display Name | Characteristics |
-| :--- | :--- | :--- |
-| `studio` | **Studio Pro** *(default)* | Matte charcoal (`#161619`), flat `1px`-bordered keycaps, steel-blue active state (`#3E6CA8`), compact `ROT`/`PAN`/`DOM` square tags. |
-| `instrument` | **Tactile Instrument** | Carbon black (`#0A0A0C`), uppercase `Consolas` title, `01`–`12` key numbering, center divider line, micro-LED filter dots, vermilion (`#FF4D2E`) inverted press highlight. |
-| `avionics` | **Avionics HUD** | Deep instrument black (`#05070A`), `Bahnschrift` title + `PID:C633` tag, 45° chamfered keycaps and tags, corner bank brackets, amber (`#F5A623`) active state. |
-| `monolith` | **Monolith OLED** | Pure `#000000` canvas, borderless `#111216` pads, minimal `R P D` typographic flags, pure-white (`#F5F5F7`) inverted press fill. |
-
----
-
-## Theme Schema (`NamedThemeFile`)
-
-A standalone shareable `.toml` theme file looks like this:
+Exporting a custom theme produces a `NamedThemeFile` wrapper around `[theme]`. Passing a bare `[theme]` file without `name` also works on import, and any omitted keys fall back to `studio` defaults.
 
 ```toml
-name = "Amber Studio"
+name = "Amber Lab"
 base_preset = "studio"
 
 [theme]
-canvas = "#141417"
-header = "#1b1b20"
-header_border = "#2c2c34"
-header_text = "#ececef"
-accent = "#e59819"
-tray_accent = "#e59819"
-card_top = "#202026"
-card_bottom = "#202026"
-card_border = "#32323b"
-card_empty = "#17171b"
-card_empty_border = "#23232a"
-card_pressed_top = "#e59819"
-card_pressed_bottom = "#c97e0d"
-card_pressed_border = "#ffc04d"
-text = "#d8d8df"
-pressed_text = "#0a0a0c"
-icon_light = "#dcdce3"
-pressed_icon_light = "#0a0a0c"
-pressed_is_bright = true
-pressed_icon_highlight = "#fff0cf"
-card_radius = 2.0
+# Core surfaces and chrome
+canvas = "#121110"
+header = "#121110"              # When equal to canvas, draws a 1px inset rule (x = 8..632)
+header_border = "#2c2824"       # Header rule, center bank divider, and matrix crosshairs
+header_text = "#ece8e0"
+accent = "#d97a2b"
+tray_accent = "#d97a2b"
+
+# Idle keycaps and empty slots ("keycaps" deck mode)
+card_top = "#1b1917"
+card_bottom = "#1b1917"
+card_border = "#2f2b27"
+card_empty = "#141312"
+card_empty_border = "#211f1c"
+text = "#dfd9cf"
+icon_light = "#e5dfd5"          # Recolor target for dark monochrome icons on dark caps
+
+# Active pressed state
+card_pressed_top = "#d97a2b"
+card_pressed_bottom = "#c26a24"
+card_pressed_border = "#f0994e"
+pressed_text = "#121110"
+pressed_icon_light = "#121110"
+pressed_is_bright = true        # Invert monochrome icon shading for light/vivid press fills
+pressed_icon_highlight = "#fae8d4"
+
+# Deck geometry, fonts, and axis flags
+deck_style = "keycaps"          # "keycaps" | "hairline_matrix"
+card_radius = 3.0               # 0.0..10.0 px (or chamfer cut length)
 use_chamfer = false
 borderless_cards = false
 show_key_numbers = false
-show_center_tick = false
+show_center_tick = true
 show_bank_brackets = false
 show_pid_badge = false
 header_uppercase = false
-header_font = "segoe_ui"
-filter_style = "square_tags"
+header_font = "segoe_ui"        # "segoe_ui" | "consolas" | "bahnschrift"
+filter_style = "micro_leds"     # "micro_leds" | "square_tags" | "chamfer_tags" | "letter_flags"
 ```
 
----
+## Four preset starting points
 
-## Color Keys (`#RRGGBB` or `#AARRGGBB`)
+<img src="screenshots/zbrush-pressed.png" width="480" alt="Studio Pro">
 
-| Key | Role |
-| :--- | :--- |
-| `canvas` | Main `640×150` LCD background fill behind keycaps. |
-| `header` | Top `27px` header bar fill. |
-| `header_border` | `1px` horizontal divider below the header bar. |
-| `header_text` | Application title color in the header. |
-| `accent` | Primary HUD accent (used by Micro-LED `ROT`, Avionics tags, etc.). |
-| `tray_accent` | Accent stripe/active key color drawn on the Windows System Tray badge icon. |
-| `card_top` / `card_bottom` | Top and bottom colors for populated keycaps. Set both equal for flat matte keycaps, or vary them for a vertical gradient. |
-| `card_border` | `1px` border around populated keycaps (ignored when `borderless_cards = true`). |
-| `card_empty` / `card_empty_border` | Fill and border for unassigned/empty key slots. |
-| `card_pressed_top` / `card_pressed_bottom` | Fill colors when a physical key is pressed. |
-| `card_pressed_border` | `1.4px` active border when pressed. |
-| `text` / `pressed_text` | Keycap label text color in normal vs. pressed state. |
-| `icon_light` | Target stroke tint when recoloring dark monochrome icons for dark keycaps. |
-| `pressed_icon_light` | Target stroke color when a keycap is pressed. |
-| `pressed_is_bright` | Set `true` if `card_pressed_top` is bright (e.g., `#FF4D2E` or `#F5F5F7`) so dark icon outlines stay dark and highlights map to `pressed_icon_highlight`. |
-| `pressed_icon_highlight` | Interior highlight tint used on bright pressed keycaps (`pressed_is_bright = true`). |
+**`studio` (Studio Pro)** — `canvas #131417`, `card_top #1C1D21`, `card_border #2A2C33`, `accent #6391C6`, `card_pressed_top #E9E7E1` (`pressed_is_bright = true`), `deck_style = "keycaps"`, `filter_style = "micro_leds"`, `header_font = "segoe_ui"`.
 
----
+<img src="screenshots/preset-instrument.png" width="480" alt="Tactile Instrument">
 
-## Layout, Typography & Indicator Keys
+**`instrument` (Tactile Instrument)** — `canvas #101011`, `card_top #191817`, `card_border #2C2926`, `accent #E8522E`, `card_pressed_top #E8522E` (`pressed_is_bright = true`), `show_key_numbers = true`, `show_center_tick = true`, `header_font = "consolas"`.
 
-| Key | Type / Values | Description |
-| :--- | :--- | :--- |
-| `card_radius` | Float (`0.0` – `10.0`) | Keycap corner radius (or chamfer depth when `use_chamfer = true`). |
-| `use_chamfer` | Boolean | Cuts 45° chamfered corners instead of rounded arcs. |
-| `borderless_cards` | Boolean | Hides borders on unpressed & empty keypads. |
-| `show_key_numbers` | Boolean | Draws `01`–`12` physical key index tags in keycap corners. |
-| `show_center_tick` | Boolean | Draws a `1px` vertical divider between the left and right 6-key banks. |
-| `show_bank_brackets` | Boolean | Draws Aerospace corner bracket ticks framing both 6-key banks. |
-| `show_pid_badge` | Boolean | Shows a subtle `PID:C633` tag beside the application title. |
-| `header_uppercase` | Boolean | Uppercases the active application name in the header. |
-| `header_font` | `"segoe_ui"` \| `"consolas"` \| `"bahnschrift"` | Header font family loaded from `%WINDIR%\Fonts`. |
-| `filter_style` | `"square_tags"` \| `"micro_leds"` \| `"chamfer_tags"` \| `"letter_flags"` | How `ROT`, `PAN`, and `DOM` axis filter states render in the top-right corner. |
+<img src="screenshots/preset-avionics.png" width="480" alt="Avionics HUD">
 
----
+**`avionics` (Avionics HUD)** — `canvas #090D13`, `card_top #0F1721`, `card_border #1D2D3F`, `accent #E6A22E`, `card_pressed_top #D9901C` -> `#C27B12`, `use_chamfer = true`, `show_bank_brackets = true`, `filter_style = "chamfer_tags"`, `header_font = "bahnschrift"`.
 
-## Sharing & Importing Themes
+<img src="screenshots/preset-monolith.png" width="480" alt="Monolith OLED">
 
-1. Design a look in the visual editor and click **Save Custom Theme** to store it under `themes/`.
-2. Use **File → Export Active Theme (.toml)...** to save a portable `.toml` file anywhere.
-3. Share that `.toml` file — anyone else can load it immediately via **File → Import Theme (.toml / .ini)...**.
-4. Legacy `.ini` files from v1 are also supported via **File → Import Theme** and automatic first-run migration.
+**`monolith` (Monolith OLED)** — `canvas #070709`, `header_border #1E2026`, `card_pressed_top #E8EAEF` (`pressed_is_bright = true`), `deck_style = "hairline_matrix"`, `borderless_cards = true`, `show_center_tick = true`, `filter_style = "letter_flags"`.
+
+## Deck and typography rules
+
+**`deck_style`** switches the structural renderer between `"keycaps"` (12 individual rounded or chamfered tiles) and `"hairline_matrix"` (open canvas split only by internal `1px` vertical and horizontal bank crosshairs; only pressed keys draw filled boxes).
+
+**`header_font`** selects system font files directly from `%WINDIR%\Fonts`: `"segoe_ui"`, `"consolas"`, or `"bahnschrift"`.
+
+**`filter_style`** chooses how `ROT`, `PAN`, and `DOM` axis locks render at top right: `"micro_leds"` (2.5px circular LEDs beside monospace text), `"square_tags"`, `"chamfer_tags"`, or `"letter_flags"` (`R P D`). All four derive dimmed inactive colors from your `header` and `header_border` tokens so custom palettes stay cohesive.
+
+## Importing, exporting, and sharing
+
+Use **Save** in the left library rail to store the active configuration into `themes/<slug>.toml`, **Export** in the top bar to save a standalone `.toml` anywhere on disk, and **Import** to load any `.toml` or legacy v1 `.ini` theme file.

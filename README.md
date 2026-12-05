@@ -1,71 +1,86 @@
-# SME Orbital HUD (`sme-orbital-hud`)
+<h1 align="center">SME Orbital HUD</h1>
 
-A single self-contained Rust desktop application & live `640×150` dark-mode LCD HUD for the **3Dconnexion SpaceMouse Enterprise** on Windows.
+<p align="center">
+  Dark-mode <code>640×150</code> LCD renderer and live theme studio for the <strong>3Dconnexion SpaceMouse Enterprise</strong> on Windows.
+</p>
 
-Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows CAD/3D apps rely on), SME Orbital HUD runs alongside `3DxService.exe`, reads real-time button/filter state from `LCDCfg.xml` plus localized labels and PNG icon streams directly from `3DxProfileServer.exe` over native Windows COM, and pushes crisp `640×150` frames to `sp3.lcdcfg.tiff` (`CWinUSBLCDMgr` updates the hardware display).
+<p align="center">
+  <img src="docs/screenshots/zbrush-pressed.png" width="640" alt="SpaceMouse Enterprise 640x150 LCD displaying ZBrush with Studio Pro theme and Higher Res key pressed">
+</p>
 
-## Screenshots (Studio Pro Default)
+<p align="center">
+  Single ~10 MB Windows executable. Zero 3Dconnexion binaries bundled.<br>
+  <a href="docs/THEMING.md">Theming Guide</a> &nbsp;/&nbsp; <a href="docs/ARCHITECTURE.md">Architecture</a> &nbsp;/&nbsp; <a href="LICENSE">MIT License</a>
+</p>
 
-| Profile | Preview |
-| :--- | :--- |
-| **ZBrush** | ![ZBrush Studio Pro](docs/screenshots/zbrush.png) |
-| **ZBrush (Key Pressed)** | ![ZBrush Studio Pro Pressed](docs/screenshots/zbrush-pressed.png) |
-| **Adobe Substance 3D Painter** | ![Substance 3D Painter Studio Pro](docs/screenshots/substance-painter.png) |
-| **Windows Explorer** | ![Windows Explorer Studio Pro](docs/screenshots/windows-explorer.png) |
+## Why it runs alongside `3DxService.exe`
 
-## Included Hardware UI Presets
+3Dconnexion's stock `3DxVirtualLCD.exe` draws white screens, triggers 16-frame zoom transitions on window changes, and binds key highlights to `InfoLine.ButtonPressed`, which lags release by 1–2 seconds.
 
-| Preset | ZBrush Preview | Style |
-| :--- | :--- | :--- |
-| **Studio Pro** *(default)* | ![Studio Pro](docs/screenshots/zbrush-pressed.png) | Matte charcoal (`#161619`), flat `1px`-bordered keycaps, steel-blue `#3E6CA8` active highlight, compact `ROT`/`PAN`/`DOM` tags. |
-| **Tactile Instrument** | ![Tactile Instrument](docs/screenshots/preset-instrument.png) | Matte carbon (`#0A0A0C`), `Consolas` uppercase title, `01`–`12` key numbering, micro-LED dots, vermilion `#FF4D2E` inversion. |
-| **Avionics HUD** | ![Avionics HUD](docs/screenshots/preset-avionics.png) | Instrument black (`#05070A`), `Bahnschrift` title + `PID:C633` tag, 45° chamfered keycaps & bank brackets, amber `#F5A623` active state. |
-| **Monolith OLED** | ![Monolith OLED](docs/screenshots/preset-monolith.png) | Pure `#000000` canvas, borderless `#111216` pads, typographic `R P D` flags, crisp `#F5F5F7` white press inversion. |
+SME Orbital HUD leaves `3DxService.exe` untouched so CAD plugins keep working. It pulls localized button labels and PNG icons from `3DxProfileServer.exe` over Windows COM, detects real-time `<Button><Pressed>true</Pressed>` states directly from `LCDCfg.xml`, and writes uncompressed `288,180`-byte 24-bpp frames to `sp3.lcdcfg.tiff` for `CWinUSBLCDMgr`.
 
-## Features
+Requires Windows 10 or 11 (x64), local [3Dconnexion 3DxWare 10](https://3dconnexion.com/us/drivers/), and a SpaceMouse Enterprise (`PID:C633`). Stopping a running stock `3DxVirtualLCD.exe` triggers one Windows UAC prompt because 3Dconnexion signs it with `uiAccess="true"`.
 
-- **Single self-contained executable:** Compiles with `cargo build --release` into one standalone `target/release/sme-orbital-hud.exe` with no installer scripts, no `.NET` dependency, and no redistributed 3Dconnexion binaries.
-- **Automatic first-run setup:** On first launch, initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, disables 16-frame zoom/press animations in `3DxVirtualLCD` `user.config` files, detects `3DxWare\3DxWinCore` automatically via the Windows Registry (`HKLM\SOFTWARE\3Dconnexion\3DxWare` / `WOW6432Node`) or `Program Files`, and offers one-click UAC elevation if `3DxVirtualLCD.exe` is running with `UIAccess` privileges.
-- **Live Desktop Theme Editor & Preview (`eframe`/`egui` + System Tray):**
-  - Real-time `640×150` hardware preview inside the window (with a **Simulate Key Press (`V3DK_2`)** toggle for editing pressed-key colors).
-  - Switch between `Studio Pro`, `Tactile Instrument`, `Avionics HUD`, `Monolith OLED`, or custom saved `.toml` themes from either the window or the system tray icon.
-  - Full visual color & layout editor (`card_radius`, 45° chamfers, borderless pads, key numbers, filter indicator styles, header font) with instant hardware updates and persistent `state.toml` storage.
-  - **Restore** dropdown menu to reset the active preset, reset all customizations back to `Studio Pro`, or restore stock `3DxVirtualLCD.exe` and revert Windows startup integration.
-- **Instant key-press feedback:** Reads real-time `<Button><Pressed>true</Pressed>` elements from `LCDCfg.xml` rather than `InfoLine.ButtonPressed` (which `3DxService.exe` holds for ~1–2s), with pure-Rust `tiny-skia` + `cosmic-text` rendering and uncompressed 24-bpp Baseline TIFF encoding.
+## Live captures across applications
 
-## Requirements
+Rendered at native `640×150` from local 3Dconnexion profiles on the default **Studio Pro** preset:
 
-- Windows 10 or Windows 11 (x64)
-- [3Dconnexion 3DxWare 10](https://3dconnexion.com/us/drivers/) installed (`3DxWinCore`)
-- 3Dconnexion SpaceMouse Enterprise
+<p align="center">
+  <img src="docs/screenshots/zbrush.png" width="49%" alt="ZBrush profile rendered in Studio Pro">
+  <img src="docs/screenshots/substance-painter.png" width="49%" alt="Adobe Substance 3D Painter profile rendered in Studio Pro">
+</p>
+<p align="center">
+  <img src="docs/screenshots/windows-explorer.png" width="49%" alt="Windows Explorer profile rendered in Studio Pro">
+  <img src="docs/screenshots/zbrush-pressed.png" width="49%" alt="ZBrush profile with V3DK_2 pressed in Studio Pro">
+</p>
 
-## Build & Run
+## Built-in hardware presets
+
+Switch presets live from the desktop workbench, the Windows tray menu, or the CLI.
+
+**Studio Pro** (`studio`, default) — Seamless `#131417` canvas with an inset header rule, matte `#1C1D21` keycaps, micro-LED axis flags, and porcelain-ivory (`#E9E7E1`) press inversion.
+
+<img src="docs/screenshots/zbrush-pressed.png" width="640" alt="Studio Pro preset">
+
+**Tactile Instrument** (`instrument`) — Matte carbon (`#101011`), `Consolas` title, subtle `01`–`12` key indices, center bank rule, and vermilion (`#E8522E`) active fill.
+
+<img src="docs/screenshots/preset-instrument.png" width="640" alt="Tactile Instrument preset">
+
+**Avionics HUD** (`avionics`) — Obsidian navy (`#090D13`), condensed `Bahnschrift` title, 45° chamfered keycaps and axis tags, corner brackets, and aviation amber (`#E6A22E`) press fill.
+
+<img src="docs/screenshots/preset-avionics.png" width="640" alt="Avionics HUD preset">
+
+**Monolith OLED** (`monolith`) — Near-black `#070709` canvas using `hairline_matrix` mode: zero idle card frames, `1px` internal crosshair rules, `R P D` letter flags, and `#E8EAEF` inverted press fill.
+
+<img src="docs/screenshots/preset-monolith.png" width="640" alt="Monolith OLED preset">
+
+## Build and launch
 
 ```powershell
-cargo build --release
-```
-
-Run the standalone binary directly:
-
-```powershell
+cargo test
+cargo build --release --locked
 .\target\release\sme-orbital-hud.exe
 ```
 
-### CLI Options
+On first launch, SME Orbital HUD locates `3DxWinCore` automatically, patches `ShowAnimatedImages=False` inside stock `3DxVirtualLCD` `user.config` files, initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, and opens the two-pane workbench.
 
-| Flag | Description |
-| :--- | :--- |
-| `--minimized` / `--tray` | Start hidden in the Windows system tray (used automatically by the optional Windows startup entry). |
-| `--show` | Bring an already-running tray instance to the foreground. |
-| `--preset <studio\|instrument\|avionics\|monolith>` | Switch presets cleanly on the running instance or before launch. |
-| `--next` | Cycle to the next built-in preset. |
-| `--restore-stock` | Disable custom startup, relaunch stock `<3DxWinCore>\3DxVirtualLCD.exe`, and exit. |
+Click any of the 12 physical key positions directly on the `640×150` bezel preview to test pressed styling live. Close the window to keep rendering from the system tray; use **App → Quit** (or the tray menu) to exit.
 
-## Custom Themes
+<details>
+<summary>CLI options, configuration paths, and stock driver restore</summary>
 
-See [docs/THEMING.md](docs/THEMING.md) for the complete `state.toml` and `themes/*.toml` schema, all color/layout keys, legacy `theme.ini` migration notes, and examples for importing/exporting shareable custom themes.
+```text
+--minimized / --tray      Start hidden in the system tray (used by Windows startup).
+--show                    Focus an already running tray instance window.
+--preset <id>             Apply studio, instrument, avionics, monolith, or custom and reload.
+--next                    Cycle to the next built-in preset and reload.
+--restore-stock           Disable startup auto-launch, restart stock 3DxVirtualLCD.exe, and exit.
+```
 
-## License & Third-Party Software
+Configuration is written atomically to `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, with saved custom presets stored under `themes\*.toml`. Any existing v1 `theme.ini` is imported once automatically when `state.toml` does not exist.
 
-- All original source code in this repository is licensed under the [MIT License](LICENSE).
-- **No 3Dconnexion binaries or proprietary assets are included or redistributed** in this repository (`target/`, `*.exe`, and `*.dll` are excluded via `.gitignore`). At runtime, SME Orbital HUD locates your local `3DxWare` installation dynamically and communicates with `3DxService.exe` and `3DxProfileServer.exe` via Windows COM and local `%LOCALAPPDATA%\3Dconnexion` files.
+</details>
+
+## License and third-party files
+
+Original code is under the [MIT License](LICENSE). No 3Dconnexion executables or DLLs are stored or distributed in this repository.
