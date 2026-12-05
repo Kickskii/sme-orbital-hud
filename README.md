@@ -1,8 +1,8 @@
 # SME Orbital HUD (`sme-orbital-hud`)
 
-A lightweight, custom `640×150` dark-mode LCD HUD for the **3Dconnexion SpaceMouse Enterprise** on Windows, featuring **four switchable hardware UI presets** (with **Studio Pro** as default) and a **System Tray switcher**.
+A single self-contained Rust desktop application & live `640×150` dark-mode LCD HUD for the **3Dconnexion SpaceMouse Enterprise** on Windows.
 
-Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows CAD/3D apps rely on), this runs alongside `3DxService.exe`, reads active app profiles and icons via 3Dconnexion's own `TDx.FocusAppProfile` + `LCDCfg.xml`, and renders directly into `sp3.lcdcfg.tiff` (`CWinUSBLCDMgr` pushes it to the hardware display).
+Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows CAD/3D apps rely on), SME Orbital HUD runs alongside `3DxService.exe`, reads real-time button/filter state from `LCDCfg.xml` plus localized labels and PNG icon streams directly from `3DxProfileServer.exe` over native Windows COM, and pushes crisp `640×150` frames to `sp3.lcdcfg.tiff` (`CWinUSBLCDMgr` updates the hardware display).
 
 ## Screenshots (Studio Pro Default)
 
@@ -22,55 +22,50 @@ Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows C
 | **Avionics HUD** | ![Avionics HUD](docs/screenshots/preset-avionics.png) | Instrument black (`#05070A`), `Bahnschrift` title + `PID:C633` tag, 45° chamfered keycaps & bank brackets, amber `#F5A623` active state. |
 | **Monolith OLED** | ![Monolith OLED](docs/screenshots/preset-monolith.png) | Pure `#000000` canvas, borderless `#111216` pads, typographic `R P D` flags, crisp `#F5F5F7` white press inversion. |
 
-## Switching Presets
-
-- **System Tray Switcher:** Left-click or right-click the **SME Orbital HUD** icon in your Windows taskbar notification area to switch between `Studio Pro`, `Tactile Instrument`, `Avionics HUD`, and `Monolith OLED`, cycle presets, or open `theme.ini`. The SpaceMouse LCD updates live in milliseconds.
-- **CLI / Macro Switching:** Bind a SpaceMouse button or shortcut to switch presets on the running daemon:
-  ```powershell
-  .\SpaceMouseDarkMode.exe --preset instrument
-  .\SpaceMouseDarkMode.exe --next
-  ```
-- **Config File:** Edit `Preset=` (`studio | instrument | avionics | monolith`) or uncomment hex color overrides in `%LOCALAPPDATA%\3Dconnexion\DarkMode\theme.ini`.
-
 ## Features
-- **Purpose-built `640×150` hardware presets:** Flat matte, chamfered, and borderless UIs designed to sit cleanly beneath CAD/DCC viewports.
-- **Smart dark-mode icon recoloring:** Automatically lifts dark monochrome outlines (`Copy`, `Cut`, `Paste`, `Undo`, `Redo`, `Select All`, etc.) while preserving colored highlights and full-color app icons.
-- **Instant key-press feedback:** Reads real-time `<Pressed>` states (`<Button><Pressed>true</Pressed>`) rather than `InfoLine.ButtonPressed` (which `3DxService.exe` keeps alive for ~1–2s), caches the unpressed `640×150` base bitmap + recolored icons per app & preset, and retries writes cleanly if `CWinUSBLCDMgr` is mid-transfer.
-- **Zero-dependency build:** Compiles on any Windows 10/11 machine with **3DxWare 10** installed using the built-in .NET Framework 4.x `csc.exe` compiler.
+
+- **Single self-contained executable:** Compiles with `cargo build --release` into one standalone `target/release/sme-orbital-hud.exe` with no installer scripts, no `.NET` dependency, and no redistributed 3Dconnexion binaries.
+- **Automatic first-run setup:** On first launch, initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, disables 16-frame zoom/press animations in `3DxVirtualLCD` `user.config` files, detects `3DxWare\3DxWinCore` automatically via the Windows Registry (`HKLM\SOFTWARE\3Dconnexion\3DxWare` / `WOW6432Node`) or `Program Files`, and offers one-click UAC elevation if `3DxVirtualLCD.exe` is running with `UIAccess` privileges.
+- **Live Desktop Theme Editor & Preview (`eframe`/`egui` + System Tray):**
+  - Real-time `640×150` hardware preview inside the window (with a **Simulate Key Press (`V3DK_2`)** toggle for editing pressed-key colors).
+  - Switch between `Studio Pro`, `Tactile Instrument`, `Avionics HUD`, `Monolith OLED`, or custom saved `.toml` themes from either the window or the system tray icon.
+  - Full visual color & layout editor (`card_radius`, 45° chamfers, borderless pads, key numbers, filter indicator styles, header font) with instant hardware updates and persistent `state.toml` storage.
+  - **Restore** dropdown menu to reset the active preset, reset all customizations back to `Studio Pro`, or restore stock `3DxVirtualLCD.exe` and revert Windows startup integration.
+- **Instant key-press feedback:** Reads real-time `<Button><Pressed>true</Pressed>` elements from `LCDCfg.xml` rather than `InfoLine.ButtonPressed` (which `3DxService.exe` holds for ~1–2s), with pure-Rust `tiny-skia` + `cosmic-text` rendering and uncompressed 24-bpp Baseline TIFF encoding.
 
 ## Requirements
+
 - Windows 10 or Windows 11 (x64)
 - [3Dconnexion 3DxWare 10](https://3dconnexion.com/us/drivers/) installed (`3DxWinCore`)
 - 3Dconnexion SpaceMouse Enterprise
 
-## Quick Install
-Open PowerShell (run **as Administrator** if you also want stock `3DxVirtualLCD.exe` stopped automatically so there is zero bright-UI flash):
+## Build & Run
 
 ```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\install.ps1
+cargo build --release
 ```
 
-To also register an elevated logon task that stops stock `3DxVirtualLCD.exe` 6 seconds after login on future reboots:
+Run the standalone binary directly:
 
 ```powershell
-.\install.ps1 -InstallLogonTask
+.\target\release\sme-orbital-hud.exe
 ```
 
-> **Note:** Stopping `3DxVirtualLCD.exe` only stops the stock bright LCD renderer and optional on-monitor OSD popup. Your SpaceMouse axes, buttons, radial menus (`3dxpiemenus`), app profiles (`3DxProfileServer`), and hardware LCD (`3DxService.exe` + `SpaceMouseDarkMode.exe`) continue working normally.
+### CLI Options
 
-## Build Only
-To compile into `.\dist` without installing:
+| Flag | Description |
+| :--- | :--- |
+| `--minimized` / `--tray` | Start hidden in the Windows system tray (used automatically by the optional Windows startup entry). |
+| `--show` | Bring an already-running tray instance to the foreground. |
+| `--preset <studio\|instrument\|avionics\|monolith>` | Switch presets cleanly on the running instance or before launch. |
+| `--next` | Cycle to the next built-in preset. |
+| `--restore-stock` | Disable custom startup, relaunch stock `<3DxWinCore>\3DxVirtualLCD.exe`, and exit. |
 
-```powershell
-.\build.ps1
-```
+## Custom Themes
 
-## Uninstall
-```powershell
-.\uninstall.ps1 -RemoveFiles -RestartStockLcd
-```
+See [docs/THEMING.md](docs/THEMING.md) for the complete `state.toml` and `themes/*.toml` schema, all color/layout keys, legacy `theme.ini` migration notes, and examples for importing/exporting shareable custom themes.
 
 ## License & Third-Party Software
-* All original source code in this repository is licensed under the [MIT License](LICENSE).
-* **No 3Dconnexion binaries are included or redistributed** in this repository (`dist/`, `*.exe`, and `*.dll` are excluded via `.gitignore`). At build and runtime, SME Orbital HUD (`SpaceMouseDarkMode`) references your locally installed 3Dconnexion 3DxWare 10 assemblies (`3DxVirtualLCD.exe`) directly from `3DxWinCore`.
+
+- All original source code in this repository is licensed under the [MIT License](LICENSE).
+- **No 3Dconnexion binaries or proprietary assets are included or redistributed** in this repository (`target/`, `*.exe`, and `*.dll` are excluded via `.gitignore`). At runtime, SME Orbital HUD locates your local `3DxWare` installation dynamically and communicates with `3DxService.exe` and `3DxProfileServer.exe` via Windows COM and local `%LOCALAPPDATA%\3Dconnexion` files.
