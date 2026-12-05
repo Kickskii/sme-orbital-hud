@@ -4,6 +4,15 @@ A lightweight, custom `640×150` dark-mode LCD HUD for the **3Dconnexion SpaceMo
 
 Instead of replacing 3Dconnexion's core `3DxService.exe` driver (which Windows CAD/3D apps rely on), this runs alongside `3DxService.exe`, reads active app profiles and icons via 3Dconnexion's own `TDx.FocusAppProfile` + `LCDCfg.xml`, and renders a clean, high-contrast dark UI directly into `sp3.lcdcfg.tiff` (`CWinUSBLCDMgr` pushes it to the hardware display).
 
+## Screenshots
+
+| Profile | Preview |
+| :--- | :--- |
+| **ZBrush** | ![ZBrush Dark HUD](docs/screenshots/zbrush.png) |
+| **ZBrush (Key Pressed)** | ![ZBrush Key Pressed](docs/screenshots/zbrush-pressed.png) |
+| **Adobe Substance 3D Painter** | ![Substance 3D Painter Dark HUD](docs/screenshots/substance-painter.png) |
+| **Windows Explorer** | ![Windows Explorer Dark HUD](docs/screenshots/windows-explorer.png) |
+
 ## Features
 - **Deep OLED-style dark layout:** Rounded gradient key cards (`#1B2331 → #141A24`) on `#0B0E14`, cleanly split into left (`V3DK_1..3, 7..9`) and right (`V3DK_4..6, 10..12`) banks.
 - **Smart dark-mode icon recoloring:** Automatically lifts dark/black monochrome outlines (`Copy`, `Cut`, `Paste`, `Undo`, `Redo`, `Select All`, etc.) to crisp light tones while preserving colored accents (3Dconnexion cyan highlights and full-color app logos).
