@@ -73,7 +73,7 @@ cargo build --release --locked
 .\target\release\sme-orbital-hud.exe
 ```
 
-On first launch, SME Orbital HUD locates `3DxWinCore` automatically, patches `ShowAnimatedImages=False` inside stock `3DxVirtualLCD` `user.config` files, initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, and opens the two-pane workbench.
+On first launch, SME Orbital HUD locates `3DxWinCore` automatically, sets stock `3DxVirtualLCD` animation frame counts to `1` inside `user.config` (eliminating multi-frame transitions safely), enables Windows startup auto-launch (`--minimized`, toggleable in **System & startup**), initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, and opens the two-pane workbench.
 
 Click any of the 12 physical key positions directly on the `640×150` bezel preview to test pressed styling live. Close the window to keep rendering from the system tray; use **App → Quit** (or the tray menu) to exit.
 

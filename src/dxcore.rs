@@ -309,7 +309,7 @@ fn patch_animation_settings_xml(xml: &str) -> String {
             {
                 let abs_start = idx + val_start + 7;
                 let abs_end = abs_start + val_end;
-                out.replace_range(abs_start..abs_end, "0");
+                out.replace_range(abs_start..abs_end, "1");
             }
         } else {
             missing.push(name);
@@ -322,7 +322,7 @@ fn patch_animation_settings_xml(xml: &str) -> String {
         let mut insert = String::new();
         for name in missing {
             insert.push_str(&format!(
-                "            <setting name=\"{name}\" serializeAs=\"String\">\r\n                <value>0</value>\r\n            </setting>\r\n"
+                "            <setting name=\"{name}\" serializeAs=\"String\">\r\n                <value>1</value>\r\n            </setting>\r\n"
             ));
         }
         out.insert_str(close_idx, &insert);
@@ -644,13 +644,17 @@ mod tests {
       <setting name="SME_ZoomOutFrames" serializeAs="String">
         <value>16</value>
       </setting>
+      <setting name="SME_ZoomInFrames" serializeAs="String">
+        <value>0</value>
+      </setting>
     </TDx.VirtualLCD.Properties.Settings>
   </userSettings>
 </configuration>"#;
         let patched = patch_animation_settings_xml(sample);
         assert!(patched.contains("name=\"SME_ZoomOutFrames\""));
-        assert!(patched.contains("<value>0</value>"));
+        assert!(patched.contains("<value>1</value>"));
         assert!(!patched.contains("<value>16</value>"));
+        assert!(!patched.contains("<value>0</value>"));
         assert!(patched.contains("name=\"SME_ButtonPressFrames\""));
         assert!(patched.contains("name=\"SME_ButtonReleaseFrames\""));
     }

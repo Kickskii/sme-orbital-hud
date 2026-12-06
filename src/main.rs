@@ -265,9 +265,13 @@ fn run_first_launch_setup(state: &mut AppState) -> Option<String> {
     let _ = dxcore::stop_process_by_name("SpaceMouseDarkMode.exe");
     dxcore::remove_legacy_startup_shortcut();
 
+    let _ = dxcore::disable_stock_animations();
+
     let mut notice: Option<String> = None;
     if !state.first_run_completed {
-        let _ = dxcore::disable_stock_animations();
+        if !state.startup_enabled && dxcore::set_startup_enabled(true).is_ok() {
+            state.startup_enabled = true;
+        }
         if dxcore::stop_process_by_name("3DxVirtualLCD.exe") == StopResult::NeedsElevation {
             notice = Some(
                 "3DxVirtualLCD.exe is running with UIAccess privileges; click 'Stop Stock LCD Now (UAC)' to stop it for zero-flash rendering."

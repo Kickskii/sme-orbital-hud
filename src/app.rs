@@ -1234,7 +1234,7 @@ impl SmeOrbitalApp {
             }
             if ui
                 .button("Disable Stock 16-Frame Animations")
-                .on_hover_text("Sets ShowAnimatedImages=False inside 3DxVirtualLCD user.config")
+                .on_hover_text("Sets stock 3DxVirtualLCD animation frame counts to 1 inside user.config")
                 .clicked()
             {
                 match dxcore::disable_stock_animations() {
