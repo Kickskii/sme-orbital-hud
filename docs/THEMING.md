@@ -61,7 +61,7 @@ filter_style = "micro_leds"     # "micro_leds" | "square_tags" | "chamfer_tags" 
 
 <img src="screenshots/zbrush-pressed.png" width="480" alt="Studio Pro">
 
-**`studio` (Studio Pro)** — `canvas #131417`, `card_top #1C1D21`, `card_border #2A2C33`, `accent #6391C6`, `card_pressed_top #E9E7E1` (`pressed_is_bright = true`), `deck_style = "keycaps"`, `filter_style = "micro_leds"`, `header_font = "segoe_ui"`.
+**`studio` (Studio Pro)** — `canvas #131417`, `card_top #1C1D21`, `card_border #2A2C33`, `accent #6391C6`, `card_pressed_top #E9E7E1` (`pressed_is_bright = true`), `deck_style = "keycaps"`, `filter_style = "letter_flags"`, `header_font = "segoe_ui"`.
 
 <img src="screenshots/preset-instrument.png" width="480" alt="Tactile Instrument">
 
@@ -69,7 +69,7 @@ filter_style = "micro_leds"     # "micro_leds" | "square_tags" | "chamfer_tags" 
 
 <img src="screenshots/preset-avionics.png" width="480" alt="Avionics HUD">
 
-**`avionics` (Avionics HUD)** — `canvas #090D13`, `card_top #0F1721`, `card_border #1D2D3F`, `accent #E6A22E`, `card_pressed_top #D9901C` -> `#C27B12`, `use_chamfer = true`, `show_bank_brackets = true`, `filter_style = "chamfer_tags"`, `header_font = "bahnschrift"`.
+**`avionics` (Avionics HUD)** — `canvas #090D13`, `card_top #0F1721`, `card_border #1D2D3F`, `accent #E6A22E`, `card_pressed_top #D9901C` -> `#C27B12`, `use_chamfer = true`, `show_bank_brackets = true`, `filter_style = "letter_flags"`, `header_font = "bahnschrift"`.
 
 <img src="screenshots/preset-monolith.png" width="480" alt="Monolith OLED">
 

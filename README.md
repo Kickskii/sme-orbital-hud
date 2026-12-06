@@ -38,7 +38,7 @@ Rendered at native `640×150` from local 3Dconnexion profiles on the default **S
 
 Switch presets live from the desktop workbench, the Windows tray menu, or the CLI.
 
-**Studio Pro** (`studio`, default) — Seamless `#131417` canvas with an inset header rule, matte `#1C1D21` keycaps, micro-LED axis flags, and porcelain-ivory (`#E9E7E1`) press inversion.
+**Studio Pro** (`studio`, default) — Seamless `#131417` canvas with an inset header rule, matte `#1C1D21` keycaps, minimal `R P D` axis flags, and porcelain-ivory (`#E9E7E1`) press inversion.
 
 <img src="docs/screenshots/zbrush-pressed.png" width="640" alt="Studio Pro preset">
 
@@ -46,7 +46,7 @@ Switch presets live from the desktop workbench, the Windows tray menu, or the CL
 
 <img src="docs/screenshots/preset-instrument.png" width="640" alt="Tactile Instrument preset">
 
-**Avionics HUD** (`avionics`) — Obsidian navy (`#090D13`), condensed `Bahnschrift` title, 45° chamfered keycaps and axis tags, corner brackets, and aviation amber (`#E6A22E`) press fill.
+**Avionics HUD** (`avionics`) — Obsidian navy (`#090D13`), condensed `Bahnschrift` title, 45° chamfered keycaps, corner brackets, `R P D` axis flags, and aviation amber (`#E6A22E`) press fill.
 
 <img src="docs/screenshots/preset-avionics.png" width="640" alt="Avionics HUD preset">
 

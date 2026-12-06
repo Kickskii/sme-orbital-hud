@@ -259,7 +259,7 @@ impl ThemeConfig {
                 show_pid_badge: false,
                 header_uppercase: false,
                 header_font: HeaderFont::Consolas,
-                filter_style: FilterStyle::MicroLeds,
+                filter_style: FilterStyle::LetterFlags,
                 deck_style: DeckStyle::Keycaps,
             },
             PresetId::Avionics => Self {
@@ -292,7 +292,7 @@ impl ThemeConfig {
                 show_pid_badge: false,
                 header_uppercase: false,
                 header_font: HeaderFont::Bahnschrift,
-                filter_style: FilterStyle::ChamferTags,
+                filter_style: FilterStyle::LetterFlags,
                 deck_style: DeckStyle::Keycaps,
             },
             PresetId::Monolith => Self {
@@ -358,7 +358,7 @@ impl ThemeConfig {
                 show_pid_badge: false,
                 header_uppercase: false,
                 header_font: HeaderFont::SegoeUi,
-                filter_style: FilterStyle::MicroLeds,
+                filter_style: FilterStyle::LetterFlags,
                 deck_style: DeckStyle::Keycaps,
             },
         }
