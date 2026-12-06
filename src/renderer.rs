@@ -979,6 +979,7 @@ pub fn encode_tiff_24bpp_into(
 
 /// Encodes straight RGBA bytes (`width * height * 4`) into an uncompressed 24-bpp Baseline TIFF
 /// (`Format24bppRgb`, Compression=None(1), 96 DPI), matching what 3DxService's `CWinUSBLCDMgr` reads.
+#[cfg(test)]
 pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let mut scratch = TiffEncoderScratch::new();
     let mut out = Vec::new();
