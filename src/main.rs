@@ -256,7 +256,14 @@ fn run_tray_daemon(mut state: AppState, cli_updated_theme: bool) {
 
     let _ = run_first_launch_setup(&mut state);
     let mut worker = WorkerHandle::start(state.theme.clone(), state.compress_tiff, true);
-    let mut tray = TrayController::new(state.active_preset, state.theme.tray_accent).ok();
+    let mut tray = match TrayController::new(state.active_preset, state.theme.tray_accent) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            let log_path = dxcore::dark_mode_dir().join("hud.log");
+            let _ = fs::write(&log_path, format!("TrayController::new failed: {e}\r\n"));
+            None
+        }
+    };
 
     let (menu_tx, menu_rx) = mpsc::channel::<tray_icon::menu::MenuId>();
     let (tray_tx, tray_rx) = mpsc::channel::<TrayAction>();
