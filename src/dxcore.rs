@@ -380,8 +380,7 @@ pub fn is_logon_task_installed() -> bool {
     false
 }
 
-pub fn install_elevated_logon_task() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+fn build_logon_task_xml_utf16le(exe: &Path) -> Vec<u8> {
     let exe_escaped = exe
         .display()
         .to_string()
@@ -389,9 +388,9 @@ pub fn install_elevated_logon_task() -> Result<(), String> {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
 
-    // Use Task Scheduler XML import to avoid schtasks /TR's 261-char limit and battery restrictions
+    // Windows Task Scheduler XML (/Create /XML) requires UTF-16LE with BOM when importing
     let xml = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
   <Triggers>\r\n\
     <LogonTrigger>\r\n\
@@ -425,10 +424,22 @@ pub fn install_elevated_logon_task() -> Result<(), String> {
 </Task>\r\n"
     );
 
+    let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
+    bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16LE BOM
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+pub fn install_elevated_logon_task() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let xml_bytes = build_logon_task_xml_utf16le(&exe);
+
     let dir = dark_mode_dir();
     let _ = fs::create_dir_all(&dir);
     let xml_path = dir.join("logon-task.xml");
-    fs::write(&xml_path, xml.as_bytes()).map_err(|e| format!("write task xml: {e}"))?;
+    fs::write(&xml_path, &xml_bytes).map_err(|e| format!("write task xml: {e}"))?;
 
     let out = Command::new("schtasks")
         .args([
@@ -707,5 +718,20 @@ mod tests {
         if let Some(dir) = find_3dx_win_core() {
             assert!(dir.exists());
         }
+    }
+
+    #[test]
+    fn logon_task_xml_is_utf16le_with_bom() {
+        let raw = build_logon_task_xml_utf16le(Path::new(r"C:\Tools\A&B\sme-orbital-hud.exe"));
+        assert_eq!(&raw[..2], &[0xFF, 0xFE]);
+        let units: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let decoded = String::from_utf16(&units).expect("valid utf16");
+        assert!(decoded.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"));
+        assert!(decoded.contains("<Command>C:\\Tools\\A&amp;B\\sme-orbital-hud.exe</Command>"));
+        assert!(decoded.contains("<Arguments>--elevated-boot-guard</Arguments>"));
+        assert!(decoded.contains("<RunLevel>HighestAvailable</RunLevel>"));
     }
 }
