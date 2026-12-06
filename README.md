@@ -34,25 +34,25 @@ Rendered at native `640×150` from local 3Dconnexion profiles on the default **S
   <img src="docs/screenshots/zbrush-pressed.png" width="49%" alt="ZBrush profile with V3DK_2 pressed in Studio Pro">
 </p>
 
-## Built-in hardware presets
+## Themes
 
-Switch presets live from the desktop workbench, the Windows tray menu, or the CLI.
+Switch themes live from the desktop workbench, the Windows tray menu, or `--preset`.
 
 **Studio Pro** (`studio`, default) — Seamless `#131417` canvas with an inset header rule, matte `#1C1D21` keycaps, minimal `R P D` axis flags, and porcelain-ivory (`#E9E7E1`) press inversion.
 
-<img src="docs/screenshots/zbrush-pressed.png" width="640" alt="Studio Pro preset">
+<img src="docs/screenshots/zbrush-pressed.png" width="640" alt="Studio Pro theme">
 
 **Tactile Instrument** (`instrument`) — Matte carbon (`#101011`), `Consolas` title, subtle `01`–`12` key indices, center bank rule, and vermilion (`#E8522E`) active fill.
 
-<img src="docs/screenshots/preset-instrument.png" width="640" alt="Tactile Instrument preset">
+<img src="docs/screenshots/preset-instrument.png" width="640" alt="Tactile Instrument theme">
 
 **Avionics HUD** (`avionics`) — Obsidian navy (`#090D13`), condensed `Bahnschrift` title, 45° chamfered keycaps, corner brackets, `R P D` axis flags, and aviation amber (`#E6A22E`) press fill.
 
-<img src="docs/screenshots/preset-avionics.png" width="640" alt="Avionics HUD preset">
+<img src="docs/screenshots/preset-avionics.png" width="640" alt="Avionics HUD theme">
 
 **Monolith OLED** (`monolith`) — Near-black `#070709` canvas using `hairline_matrix` mode: zero idle card frames, `1px` internal crosshair rules, `R P D` letter flags, and `#E8EAEF` inverted press fill.
 
-<img src="docs/screenshots/preset-monolith.png" width="640" alt="Monolith OLED preset">
+<img src="docs/screenshots/preset-monolith.png" width="640" alt="Monolith OLED theme">
 
 ## Build and launch
 

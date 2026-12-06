@@ -57,7 +57,7 @@ header_font = "segoe_ui"        # "segoe_ui" | "consolas" | "bahnschrift"
 filter_style = "micro_leds"     # "micro_leds" | "square_tags" | "chamfer_tags" | "letter_flags"
 ```
 
-## Four preset starting points
+## Built-in themes
 
 <img src="screenshots/zbrush-pressed.png" width="480" alt="Studio Pro">
 
