@@ -75,14 +75,15 @@ cargo build --release --locked
 
 On first launch, SME Orbital HUD locates `3DxWinCore` automatically, sets stock `3DxVirtualLCD` animation frame counts to `1` inside `user.config` (eliminating multi-frame transitions safely), enables Windows startup auto-launch (`--minimized`, toggleable in **System & startup**), initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, and opens the two-pane workbench.
 
-Click any of the 12 physical key positions directly on the `640×150` bezel preview to test pressed styling live. Close the window to keep rendering from the system tray; use **App → Quit** (or the tray menu) to exit.
+Click any of the 12 physical key positions directly on the `640×150` bezel preview to test pressed styling live. Close the editor window (or click **App → Close to Tray**) to unload the UI/GPU surface completely while the lightweight Win32 tray daemon continues rendering; use **App → Quit** (or the tray menu) to exit both.
 
 <details>
 <summary>CLI options, configuration paths, and stock driver restore</summary>
 
 ```text
---minimized / --tray      Start hidden in the system tray (used by Windows startup).
---show                    Focus an already running tray instance window.
+--minimized / --tray      Run only the headless Win32 tray daemon (zero OpenGL/VRAM; used by startup).
+--editor                  Launch the on-demand eframe theme editor alongside the tray daemon.
+--show                    Open or focus the theme editor from an already running tray daemon.
 --preset <id>             Apply studio, instrument, avionics, monolith, or custom and reload.
 --next                    Cycle to the next built-in preset and reload.
 --restore-stock           Disable startup auto-launch, restart stock 3DxVirtualLCD.exe, and exit.

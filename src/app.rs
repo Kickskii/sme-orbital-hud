@@ -14,7 +14,6 @@ use crate::theme::{
     self, AppState, DeckStyle, FilterStyle, HeaderFont, NamedThemeFile, PresetId, RgbaColor,
     ThemeConfig,
 };
-use crate::tray::{TrayAction, TrayController};
 use crate::worker::{WorkerCommand, WorkerHandle, WorkerSnapshot};
 
 /// Workstation design tokens: matte anodized obsidian, warm titanium ink, signal copper-amber.
@@ -59,8 +58,9 @@ mod tokens {
 
 #[derive(Debug, Clone)]
 pub enum IpcCommand {
-    ShowWindow,
+    FocusWindow,
     ReloadStateFromDisk,
+    QuitApp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,9 +74,6 @@ pub struct SmeOrbitalApp {
     state: AppState,
     custom_themes: Vec<NamedThemeFile>,
     worker: WorkerHandle,
-    tray: Option<TrayController>,
-    menu_rx: mpsc::Receiver<tray_icon::menu::MenuId>,
-    tray_rx: mpsc::Receiver<TrayAction>,
     ipc_rx: mpsc::Receiver<IpcCommand>,
 
     preview_tex: Option<TextureHandle>,
@@ -91,26 +88,19 @@ pub struct SmeOrbitalApp {
     stock_lcd_running: bool,
     logon_task_installed: bool,
     last_sys_poll: Instant,
+    pending_daemon_reload: Option<Instant>,
 
     status_message: Option<(String, bool)>,
     first_run_notice: Option<String>,
-    hidden_on_start: bool,
-    applied_initial_hide: bool,
-    quitting: bool,
 }
 
 impl SmeOrbitalApp {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         initial_state: AppState,
         worker: WorkerHandle,
-        menu_rx: mpsc::Receiver<tray_icon::menu::MenuId>,
-        tray_rx: mpsc::Receiver<TrayAction>,
         ipc_rx: mpsc::Receiver<IpcCommand>,
-        tray: Option<TrayController>,
         first_run_notice: Option<String>,
-        start_minimized: bool,
         shared_egui_ctx: Arc<Mutex<Option<egui::Context>>>,
     ) -> Self {
         apply_app_fonts(&cc.egui_ctx);
@@ -128,9 +118,6 @@ impl SmeOrbitalApp {
             state: initial_state,
             custom_themes: theme::list_custom_themes(),
             worker,
-            tray,
-            menu_rx,
-            tray_rx,
             ipc_rx,
             preview_tex: None,
             last_frame_seq: 0,
@@ -142,12 +129,25 @@ impl SmeOrbitalApp {
             stock_lcd_running,
             logon_task_installed,
             last_sys_poll: Instant::now(),
+            pending_daemon_reload: None,
             status_message: None,
             first_run_notice,
-            hidden_on_start: start_minimized,
-            applied_initial_hide: false,
-            quitting: false,
         }
+    }
+
+    fn flush_daemon_reload(&mut self) {
+        if self.pending_daemon_reload.take().is_some() {
+            crate::signal_daemon_reload();
+        }
+    }
+
+    fn close_editor(&mut self, ctx: &egui::Context, quit_daemon: bool) {
+        self.flush_daemon_reload();
+        self.worker.shutdown();
+        if quit_daemon {
+            crate::signal_daemon_quit();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn apply_theme_change(&mut self, mark_custom_if_edited: bool) {
@@ -159,8 +159,12 @@ impl SmeOrbitalApp {
         if let Err(e) = theme::save_state(&self.state) {
             self.status_message = Some((format!("Save failed: {e}"), true));
         }
-        if let Some(tray) = &mut self.tray {
-            tray.sync_theme(self.state.active_preset, self.state.theme.tray_accent);
+        if mark_custom_if_edited {
+            // Debounce daemon TIFF writes during live slider/picker drags
+            self.pending_daemon_reload = Some(Instant::now());
+        } else {
+            self.pending_daemon_reload = None;
+            crate::signal_daemon_reload();
         }
     }
 
@@ -244,6 +248,7 @@ impl SmeOrbitalApp {
 
     fn handle_restore_stock_lcd(&mut self) {
         self.worker.send(WorkerCommand::SetPaused(true));
+        crate::signal_daemon_pause();
         if self.logon_task_installed {
             let _ = dxcore::run_self_elevated("--elevated-remove-logon-task");
             self.logon_task_installed = dxcore::is_logon_task_installed();
@@ -275,6 +280,7 @@ impl SmeOrbitalApp {
                 if !self.stock_lcd_running {
                     self.first_run_notice = None;
                     self.worker.send(WorkerCommand::SetPaused(false));
+                    crate::signal_daemon_resume();
                 }
                 if self.logon_task_installed {
                     self.status_message = Some((
@@ -320,6 +326,7 @@ impl SmeOrbitalApp {
                 self.stock_lcd_running = false;
                 self.first_run_notice = None;
                 self.worker.send(WorkerCommand::SetPaused(false));
+                crate::signal_daemon_resume();
                 self.status_message =
                     Some(("Stock 3DxVirtualLCD.exe stopped cleanly.".to_string(), false));
             }
@@ -329,6 +336,7 @@ impl SmeOrbitalApp {
                         self.stock_lcd_running = dxcore::is_process_running("3DxVirtualLCD.exe");
                         self.first_run_notice = None;
                         self.worker.send(WorkerCommand::SetPaused(false));
+                        crate::signal_daemon_resume();
                         self.status_message = Some((
                             "Stock 3DxVirtualLCD.exe stopped via Administrator UAC.".to_string(),
                             false,
@@ -349,49 +357,18 @@ impl SmeOrbitalApp {
     }
 
     fn process_background_events(&mut self, ctx: &egui::Context) {
-        let mut pending = Vec::new();
-        while let Ok(id) = self.menu_rx.try_recv() {
-            if let Some(tray) = &self.tray
-                && let Some(act) = tray.action_for_menu_id(&id)
-            {
-                pending.push(act);
-            }
-        }
-        while let Ok(act) = self.tray_rx.try_recv() {
-            pending.push(act);
-        }
-
-        for act in pending {
-            match act {
-                TrayAction::ShowWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                TrayAction::SelectPreset(p) => {
-                    if p == PresetId::Custom {
-                        if let Some(first) = self.custom_themes.first().cloned() {
-                            self.select_custom_theme(&first);
-                        }
-                    } else {
-                        self.select_builtin_preset(p);
-                    }
-                }
-                TrayAction::CycleNext => {
-                    let next = self.state.active_preset.next_builtin();
-                    self.select_builtin_preset(next);
-                }
-                TrayAction::Quit => {
-                    self.quitting = true;
-                    self.worker.shutdown();
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+        if let Some(t) = self.pending_daemon_reload {
+            if t.elapsed() >= Duration::from_millis(50) {
+                self.pending_daemon_reload = None;
+                crate::signal_daemon_reload();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(25));
             }
         }
 
         while let Ok(cmd) = self.ipc_rx.try_recv() {
             match cmd {
-                IpcCommand::ShowWindow => {
+                IpcCommand::FocusWindow => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -400,11 +377,14 @@ impl SmeOrbitalApp {
                     let reloaded = theme::load_or_init_state();
                     self.state = reloaded;
                     self.custom_themes = theme::list_custom_themes();
+                    self.pending_daemon_reload = None;
                     self.worker
                         .send(WorkerCommand::UpdateTheme(self.state.theme.clone()));
-                    if let Some(tray) = &mut self.tray {
-                        tray.sync_theme(self.state.active_preset, self.state.theme.tray_accent);
-                    }
+                    self.worker
+                        .send(WorkerCommand::SetCompression(self.state.compress_tiff));
+                }
+                IpcCommand::QuitApp => {
+                    self.close_editor(ctx, false);
                 }
             }
         }
@@ -434,14 +414,9 @@ impl SmeOrbitalApp {
 impl eframe::App for SmeOrbitalApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
-        if self.hidden_on_start && !self.applied_initial_hide {
-            self.applied_initial_hide = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        }
-
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.flush_daemon_reload();
+            self.worker.shutdown();
         }
 
         self.process_background_events(ctx);
@@ -608,6 +583,8 @@ impl SmeOrbitalApp {
                                             self.state.active_preset = PresetId::Custom;
                                             self.state.active_custom_name = Some(name.clone());
                                             let _ = theme::save_state(&self.state);
+                                            self.pending_daemon_reload = None;
+                                            crate::signal_daemon_reload();
                                             self.status_message = Some((
                                                 format!("Saved custom theme '{name}'"),
                                                 false,
@@ -759,16 +736,14 @@ impl SmeOrbitalApp {
                                 ui.close();
                                 dxcore::open_folder_in_explorer(&dxcore::dark_mode_dir());
                             }
-                            if ui.button("Minimize to Tray").clicked() {
+                            if ui.button("Close to Tray").clicked() {
                                 ui.close();
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                self.close_editor(ctx, false);
                             }
                             ui.separator();
                             if ui.button("Quit").clicked() {
                                 ui.close();
-                                self.quitting = true;
-                                self.worker.shutdown();
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                self.close_editor(ctx, true);
                             }
                         });
 
@@ -896,6 +871,7 @@ impl SmeOrbitalApp {
                         if ui.button("Resume Dark HUD").clicked() {
                             self.handle_stop_stock_lcd();
                             self.worker.send(WorkerCommand::SetPaused(false));
+                            crate::signal_daemon_resume();
                             self.status_message =
                                 Some(("Resumed SME Orbital HUD rendering.".to_string(), false));
                         }
@@ -1410,6 +1386,8 @@ impl SmeOrbitalApp {
             self.state.compress_tiff = comp_val;
             self.worker.send(WorkerCommand::SetCompression(comp_val));
             let _ = theme::save_state(&self.state);
+            self.pending_daemon_reload = None;
+            crate::signal_daemon_reload();
             self.status_message = Some((
                 if comp_val {
                     "Enabled LZW TIFF compression (5).".to_string()

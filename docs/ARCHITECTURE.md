@@ -30,11 +30,12 @@ SME Orbital HUD replaces only 3Dconnexion's stock `3DxVirtualLCD.exe` frame gene
 
 ## Runtime boundaries and source map
 
-### Entry, IPC, and tray lifecycle (`main.rs`, `tray.rs`)
+### Entry, IPC, and tray lifecycle (`main.rs`, `tray.rs`, `app.rs`)
 
-Single-instance execution is enforced through Win32 named mutex `Local\SmeOrbitalHud`. Launching a second instance with `--show` or `--preset` writes updated state if needed, signals `Local\SmeOrbitalHudShow` or `Local\SmeOrbitalHudReload`, and exits immediately.
+Runtime duties are split across two lightweight processes sharing the same executable:
 
-The desktop window (`980×636` default on `eframe`/`glow`) loads `%WINDIR%\Fonts\segoeui.ttf` and `consola.ttf` into `egui` with embedded font fallbacks. Closing the window hides it to the `tray-icon` controller (`tray.rs`), which paints a dynamic 32×32 device badge reflecting `theme.tray_accent`.
+- **Tray daemon (`--minimized` / `--tray`):** Acquires Win32 named mutex `Local\SmeOrbitalHud`, runs a pure-Win32 `MsgWaitForMultipleObjectsEx` event loop with `tray-icon` and `WorkerHandle` (`write_hardware_tiff = true`), and waits on kernel named events (`Show`, `Reload`, `Pause`, `Resume`, `Quit`). Because it creates no OpenGL context, the idle daemon avoids loading GPU ICDs (`atio6axx.dll`) and holds **zero VRAM** (`~17 MB` working set / `~5 MB` private).
+- **On-demand desktop editor (`--editor` or `--show`):** Acquires `Local\SmeOrbitalHudEditor`, opens the `980×636` `eframe`/`glow` window (`%WINDIR%\Fonts\segoeui.ttf` and `consola.ttf`), and runs a preview-only `WorkerHandle` (`write_hardware_tiff = false`) while debouncing edits (`50 ms`) and signaling `Local\SmeOrbitalHudReload` to the daemon. Closing the window shuts down the editor process completely so GPU/OpenGL resources unload immediately while the tray daemon stays resident.
 
 ### Driver integration and COM assets (`com_profile.rs`, `lcdcfg.rs`, `dxcore.rs`)
 
@@ -44,7 +45,7 @@ If COM omits an application icon, `dxcore::extract_exe_icon_rgba` falls back to 
 
 ### Render cache and hardware TIFF writer (`renderer.rs`, `worker.rs`, `theme.rs`)
 
-`worker.rs` caches decoded profile payloads (`raw_cache`) and theme-tinted glyph bitmaps (`render_cache`), regenerating the static `tiny-skia` base pixmap (`canvas`, `header`, matrix rules/brackets, idle keys) only when theme settings or active assignments change. During rapid key presses, only pressed key rectangles are composited atop a clone of `base_pixmap`. Rapid UI slider drags are coalesced (`50 ms`) for disk/USB output, self-write `notify` events are filtered within `250 ms`, and `is_tiff_ours` verifies metadata (`len` and `modified()`) without periodic full-file reads.
+`worker.rs` caches decoded profile payloads (`raw_cache`) and theme-tinted glyph bitmaps (`render_cache`), loading only the six HUD font files explicitly into `cosmic-text::FontSystem::new_with_fonts` instead of scanning the system font directory. The static CPU `tiny-skia` base pixmap (`canvas`, `header`, matrix rules/brackets, idle keys) is regenerated only when theme settings or active assignments change; during key presses, only pressed key rectangles are composited atop a clone of `base_pixmap`. Rapid UI slider drags are coalesced (`50 ms`) for disk/USB output, self-write `notify` events are filtered within `250 ms`, and `is_tiff_ours` verifies metadata (`len` and `modified()`) without periodic full-file reads.
 
 `encode_tiff_24bpp` writes an exact `Format24bppRgb` Baseline TIFF (`180`-byte IFD + either `288,000`-byte uncompressed payload or optional MSB-first LZW Compression `5` reducing frames to ~24 KB), retrying briefly on sharing violations while `3DxService.exe` reads `sp3.lcdcfg.tiff`.
 

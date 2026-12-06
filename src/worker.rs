@@ -96,7 +96,11 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    pub fn start(initial_theme: ThemeConfig, initial_compress_tiff: bool) -> Self {
+    pub fn start(
+        initial_theme: ThemeConfig,
+        initial_compress_tiff: bool,
+        write_hardware_tiff: bool,
+    ) -> Self {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let wake = Arc::new(WakeSignal::default());
         let repaint_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
@@ -114,6 +118,7 @@ impl WorkerHandle {
                 run_worker_loop(
                     initial_theme,
                     initial_compress_tiff,
+                    write_hardware_tiff,
                     rx,
                     w_wake,
                     w_ctx,
@@ -174,9 +179,11 @@ struct CachedRawProfile {
     buttons: HashMap<String, crate::com_profile::ComButtonData>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_worker_loop(
     initial_theme: ThemeConfig,
     initial_compress_tiff: bool,
+    write_hardware_tiff: bool,
     rx: mpsc::Receiver<WorkerCommand>,
     wake: Arc<WakeSignal>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
@@ -207,7 +214,10 @@ fn run_worker_loop(
                 .and_then(|g| *g)
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
 
-            if has_cfg || ev.paths.is_empty() || (has_tiff && !recent_self) {
+            if has_cfg
+                || ev.paths.is_empty()
+                || (write_hardware_tiff && has_tiff && !recent_self)
+            {
                 watch_wake.notify();
             }
         }
@@ -415,27 +425,37 @@ fn run_worker_loop(
         );
         let preview_key = format!("{hw_state_key}|sim={}", sim_press.as_deref().unwrap_or(""));
 
-        if theme_changed {
+        if theme_changed && write_hardware_tiff {
             // Coalesce rapid UI color/slider drags (50ms) while keeping preview instant
             pending_theme_hw_at = Some(Instant::now() + Duration::from_millis(50));
         }
         let debounce_due = pending_theme_hw_at.is_some_and(|t| Instant::now() >= t);
 
-        let tiff_is_ours = is_tiff_ours(&tiff_path, last_written_meta);
+        let tiff_is_ours = if write_hardware_tiff {
+            is_tiff_ours(&tiff_path, last_written_meta)
+        } else {
+            last_tiff_bytes = fs::metadata(&tiff_path)
+                .ok()
+                .map(|m| m.len() as usize)
+                .unwrap_or(0);
+            true
+        };
         let state_changed = state.state_key(&raw_profile.key)
             != last_hw_state_key
                 .split('|')
                 .take(4)
                 .collect::<Vec<_>>()
                 .join("|");
-        let need_hw_render = !paused
+        let need_hw_render = write_hardware_tiff
+            && !paused
             && (!tiff_is_ours
                 || pending_write
                 || force_refresh
                 || debounce_due
                 || (hw_state_key != last_hw_state_key && (state_changed || pending_theme_hw_at.is_none())));
-        let need_preview =
-            preview_changed || theme_changed || force_refresh || preview_key != last_preview_key;
+        let has_ui = repaint_ctx.lock().ok().is_some_and(|g| g.is_some());
+        let need_preview = has_ui
+            && (preview_changed || theme_changed || force_refresh || preview_key != last_preview_key);
 
         if need_hw_render {
             pending_theme_hw_at = None;
@@ -462,7 +482,7 @@ fn run_worker_loop(
                 pending_write = true;
             }
 
-            if sim_press.is_none() {
+            if sim_press.is_none() && has_ui {
                 update_snapshot(
                     &snapshot,
                     &repaint_ctx,

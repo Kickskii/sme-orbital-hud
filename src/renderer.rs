@@ -48,7 +48,6 @@ pub struct HudRenderer {
 
 impl HudRenderer {
     pub fn new() -> Self {
-        let mut font_system = FontSystem::new();
         let fonts_dir = PathBuf::from(
             std::env::var_os("WINDIR")
                 .map(PathBuf::from)
@@ -56,6 +55,7 @@ impl HudRenderer {
         )
         .join("Fonts");
 
+        let mut sources = Vec::new();
         for file in [
             "segoeui.ttf",
             "seguisb.ttf",
@@ -66,9 +66,15 @@ impl HudRenderer {
         ] {
             let p = fonts_dir.join(file);
             if p.exists() {
-                let _ = font_system.db_mut().load_font_file(&p);
+                sources.push(cosmic_text::fontdb::Source::File(p));
             }
         }
+
+        let font_system = if sources.is_empty() {
+            FontSystem::new()
+        } else {
+            FontSystem::new_with_fonts(sources)
+        };
 
         Self {
             font_system,
