@@ -929,10 +929,36 @@ pub fn format_app_title(raw: &str) -> String {
     s
 }
 
+/// Encodes straight RGBA bytes (`width * height * 4`) into a 24-bpp Baseline TIFF
+/// (`Format24bppRgb`, Compression=None(1) or LZW(5), 96 DPI).
+pub fn encode_tiff_24bpp(rgba: &[u8], width: u32, height: u32, lzw: bool) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+    for px in rgba.chunks_exact(4) {
+        rgb.push(px[0]);
+        rgb.push(px[1]);
+        rgb.push(px[2]);
+    }
+    if !lzw {
+        return write_baseline_tiff_24bpp(width, height, 1, &rgb);
+    }
+    let compressed = lzw_encode_tiff(&rgb);
+    write_baseline_tiff_24bpp(width, height, 5, &compressed)
+}
+
 /// Encodes straight RGBA bytes (`width * height * 4`) into an uncompressed 24-bpp Baseline TIFF
 /// (`Format24bppRgb`, Compression=None, 96 DPI), matching what 3DxService's `CWinUSBLCDMgr` pushes.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let strip_byte_count = width * height * 3;
+    encode_tiff_24bpp(rgba, width, height, false)
+}
+
+fn write_baseline_tiff_24bpp(
+    width: u32,
+    height: u32,
+    compression: u32,
+    strip_bytes: &[u8],
+) -> Vec<u8> {
+    let strip_byte_count = strip_bytes.len() as u32;
     const NUM_TAGS: u16 = 12;
     let ifd_offset: u32 = 8;
     let ifd_bytes: u32 = 2 + (NUM_TAGS as u32) * 12 + 4;
@@ -943,7 +969,7 @@ pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> V
     let yres_offset = extras_offset + 14;
     let pixel_offset = extras_offset + 22;
 
-    let mut out = Vec::with_capacity(pixel_offset as usize + strip_byte_count as usize);
+    let mut out = Vec::with_capacity(pixel_offset as usize + strip_bytes.len());
 
     // TIFF Header (Little-Endian)
     out.extend_from_slice(b"II");
@@ -955,7 +981,7 @@ pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> V
     push_ifd_short(&mut out, 256, 1, width); // ImageWidth
     push_ifd_short(&mut out, 257, 1, height); // ImageLength
     push_ifd_entry(&mut out, 258, 3, 3, bps_offset); // BitsPerSample (8,8,8)
-    push_ifd_entry(&mut out, 259, 3, 1, 1); // Compression = None
+    push_ifd_entry(&mut out, 259, 3, 1, compression); // Compression = None(1) | LZW(5)
     push_ifd_entry(&mut out, 262, 3, 1, 2); // PhotometricInterpretation = RGB
     push_ifd_entry(&mut out, 273, 4, 1, pixel_offset); // StripOffsets
     push_ifd_entry(&mut out, 277, 3, 1, 3); // SamplesPerPixel = 3
@@ -975,13 +1001,78 @@ pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> V
     out.extend_from_slice(&96u32.to_le_bytes());
     out.extend_from_slice(&1u32.to_le_bytes());
 
-    // Raw 24-bpp RGB pixel data
-    for px in rgba.chunks_exact(4) {
-        out.push(px[0]);
-        out.push(px[1]);
-        out.push(px[2]);
+    out.extend_from_slice(strip_bytes);
+    out
+}
+
+/// TIFF 6.0 MSB-first LZW encoder (9..12-bit variable width with EarlyChange=1).
+fn lzw_encode_tiff(data: &[u8]) -> Vec<u8> {
+    const CLEAR: u16 = 256;
+    const EOI: u16 = 257;
+    const FIRST_FREE: u16 = 258;
+    const MAX_CODE: u16 = 4094;
+
+    let mut out = Vec::with_capacity(data.len() / 4);
+    let mut bit_buf: u32 = 0;
+    let mut bit_count: u8 = 0;
+
+    let write_code = |code: u16, width: u8, buf: &mut u32, cnt: &mut u8, out: &mut Vec<u8>| {
+        *buf = (*buf << width) | (code as u32);
+        *cnt += width;
+        while *cnt >= 8 {
+            *cnt -= 8;
+            out.push((*buf >> *cnt) as u8);
+            *buf &= (1u32 << *cnt) - 1;
+        }
+    };
+
+    // Flat dictionary: children[parent * 256 + byte] -> code (0 = empty)
+    let mut table = vec![0u16; 4096 * 256];
+    let mut next_code = FIRST_FREE;
+    let mut code_width: u8 = 9;
+
+    write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, &mut out);
+
+    if data.is_empty() {
+        write_code(EOI, code_width, &mut bit_buf, &mut bit_count, &mut out);
+        if bit_count > 0 {
+            out.push((bit_buf << (8 - bit_count)) as u8);
+        }
+        return out;
     }
 
+    let mut prefix = data[0] as u16;
+    for &b in &data[1..] {
+        let key = (prefix as usize) * 256 + (b as usize);
+        let entry = table[key];
+        if entry != 0 {
+            prefix = entry;
+        } else {
+            write_code(prefix, code_width, &mut bit_buf, &mut bit_count, &mut out);
+            table[key] = next_code;
+            next_code += 1;
+
+            if next_code == 512 {
+                code_width = 10;
+            } else if next_code == 1024 {
+                code_width = 11;
+            } else if next_code == 2048 {
+                code_width = 12;
+            } else if next_code >= MAX_CODE {
+                write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, &mut out);
+                table.fill(0);
+                next_code = FIRST_FREE;
+                code_width = 9;
+            }
+            prefix = b as u16;
+        }
+    }
+
+    write_code(prefix, code_width, &mut bit_buf, &mut bit_count, &mut out);
+    write_code(EOI, code_width, &mut bit_buf, &mut bit_count, &mut out);
+    if bit_count > 0 {
+        out.push((bit_buf << (8 - bit_count)) as u8);
+    }
     out
 }
 
@@ -1251,5 +1342,92 @@ mod tests {
             true,
         );
         assert_ne!(studio, monolith);
+    }
+
+    #[test]
+    fn lzw_tiff_compresses_dark_hud_and_roundtrips() {
+        let mut renderer = HudRenderer::new();
+        let state = HudState::default();
+        let assets = CachedAppRenderAssets {
+            display_title: "ZBrush".to_string(),
+            app_icon: None,
+            buttons: HashMap::new(),
+        };
+        let theme = ThemeConfig::default();
+        let rgba = renderer.render_frame("lzw", &state, &assets, &theme, true);
+        let tiff = encode_tiff_24bpp(&rgba, HUD_WIDTH, HUD_HEIGHT, true);
+        assert_eq!(&tiff[0..4], b"II\x2A\x00");
+        assert!(
+            tiff.len() < 60_000,
+            "expected LZW dark HUD <60KB, got {}",
+            tiff.len()
+        );
+
+        // Decode TIFF MSB-first LZW stream (EarlyChange=1) from offset 180
+        let stream = &tiff[180..];
+        let mut bit_pos = 0usize;
+        let read_code = |pos: &mut usize, width: u8| -> u16 {
+            let mut val = 0u32;
+            for _ in 0..width {
+                let byte = stream[*pos / 8];
+                let bit = (byte >> (7 - (*pos % 8))) & 1;
+                val = (val << 1) | bit as u32;
+                *pos += 1;
+            }
+            val as u16
+        };
+
+        let mut dict: Vec<Vec<u8>> = Vec::with_capacity(4096);
+        let mut width = 9u8;
+        let mut decoded = Vec::with_capacity((HUD_WIDTH * HUD_HEIGHT * 3) as usize);
+        let mut old: Option<Vec<u8>> = None;
+
+        loop {
+            let code = read_code(&mut bit_pos, width);
+            if code == 257 {
+                break;
+            }
+            if code == 256 {
+                dict.clear();
+                for b in 0u8..=255 {
+                    dict.push(vec![b]);
+                }
+                dict.push(Vec::new()); // 256
+                dict.push(Vec::new()); // 257
+                width = 9;
+                old = None;
+                continue;
+            }
+
+            let entry = if (code as usize) < dict.len() {
+                dict[code as usize].clone()
+            } else {
+                let mut e = old.as_ref().expect("prev code").clone();
+                e.push(e[0]);
+                e
+            };
+            decoded.extend_from_slice(&entry);
+
+            if let Some(prev) = &old {
+                let mut new_seq = prev.clone();
+                new_seq.push(entry[0]);
+                dict.push(new_seq);
+                if dict.len() == 511 {
+                    width = 10;
+                } else if dict.len() == 1023 {
+                    width = 11;
+                } else if dict.len() == 2047 {
+                    width = 12;
+                }
+            }
+            old = Some(entry);
+        }
+
+        assert_eq!(decoded.len(), (HUD_WIDTH * HUD_HEIGHT * 3) as usize);
+        for (i, px) in rgba.chunks_exact(4).enumerate() {
+            assert_eq!(decoded[i * 3], px[0]);
+            assert_eq!(decoded[i * 3 + 1], px[1]);
+            assert_eq!(decoded[i * 3 + 2], px[2]);
+        }
     }
 }

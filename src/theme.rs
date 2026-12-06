@@ -372,6 +372,8 @@ pub struct AppState {
     pub active_custom_name: Option<String>,
     pub startup_enabled: bool,
     pub first_run_completed: bool,
+    #[serde(default)]
+    pub compress_tiff: bool,
     pub theme: ThemeConfig,
 }
 
@@ -382,6 +384,7 @@ impl Default for AppState {
             active_custom_name: None,
             startup_enabled: false,
             first_run_completed: false,
+            compress_tiff: false,
             theme: ThemeConfig::from_preset(PresetId::Studio),
         }
     }

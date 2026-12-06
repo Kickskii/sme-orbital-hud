@@ -43,6 +43,7 @@ struct CliOptions {
     elevated_stop_stock: bool,
     elevated_install_logon_task: bool,
     elevated_remove_logon_task: bool,
+    elevated_boot_guard: bool,
 }
 
 fn parse_cli() -> CliOptions {
@@ -56,6 +57,7 @@ fn parse_cli() -> CliOptions {
         elevated_stop_stock: false,
         elevated_install_logon_task: false,
         elevated_remove_logon_task: false,
+        elevated_boot_guard: false,
     };
 
     let mut i = 0;
@@ -75,6 +77,8 @@ fn parse_cli() -> CliOptions {
             opts.elevated_install_logon_task = true;
         } else if a.eq_ignore_ascii_case("--elevated-remove-logon-task") {
             opts.elevated_remove_logon_task = true;
+        } else if a.eq_ignore_ascii_case("--elevated-boot-guard") {
+            opts.elevated_boot_guard = true;
         } else if (a.eq_ignore_ascii_case("--preset") || a.eq_ignore_ascii_case("-preset"))
             && i + 1 < args.len()
         {
@@ -97,11 +101,42 @@ fn main() {
     }
     if opts.elevated_install_logon_task {
         let _ = dxcore::stop_process_by_name("3DxVirtualLCD.exe");
-        let _ = dxcore::install_elevated_logon_task();
+        if let Err(e) = dxcore::install_elevated_logon_task() {
+            let log_path = dxcore::dark_mode_dir().join("hud.log");
+            let _ = fs::write(&log_path, format!("install_elevated_logon_task failed: {e}\r\n"));
+            std::process::exit(1);
+        }
         return;
     }
     if opts.elevated_remove_logon_task {
-        let _ = dxcore::remove_elevated_logon_task();
+        if let Err(e) = dxcore::remove_elevated_logon_task() {
+            let log_path = dxcore::dark_mode_dir().join("hud.log");
+            let _ = fs::write(&log_path, format!("remove_elevated_logon_task failed: {e}\r\n"));
+            std::process::exit(1);
+        }
+        return;
+    }
+    if opts.elevated_boot_guard {
+        // Watch for up to 45s after Windows logon because 3DxService spawns 3DxVirtualLCD asynchronously
+        let mut saw_and_killed = false;
+        let mut quiet_ticks_after_kill = 0u32;
+        for _ in 0..30 {
+            match dxcore::stop_process_by_name("3DxVirtualLCD.exe") {
+                dxcore::StopResult::Stopped => {
+                    saw_and_killed = true;
+                    quiet_ticks_after_kill = 0;
+                }
+                _ => {
+                    if saw_and_killed {
+                        quiet_ticks_after_kill += 1;
+                        if quiet_ticks_after_kill >= 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(1500));
+        }
         return;
     }
     if opts.restore_stock {
@@ -150,7 +185,7 @@ fn main() {
     }
 
     let first_run_notice = run_first_launch_setup(&mut state);
-    let worker = WorkerHandle::start(state.theme.clone());
+    let worker = WorkerHandle::start(state.theme.clone(), state.compress_tiff);
 
     let shared_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     let (menu_tx, menu_rx) = mpsc::channel::<tray_icon::menu::MenuId>();

@@ -267,6 +267,53 @@ impl SmeOrbitalApp {
         }
     }
 
+    fn handle_install_logon_task(&mut self) {
+        match dxcore::run_self_elevated("--elevated-install-logon-task") {
+            Ok(true) => {
+                self.logon_task_installed = dxcore::is_logon_task_installed();
+                self.stock_lcd_running = dxcore::is_process_running("3DxVirtualLCD.exe");
+                if !self.stock_lcd_running {
+                    self.first_run_notice = None;
+                    self.worker.send(WorkerCommand::SetPaused(false));
+                }
+                if self.logon_task_installed {
+                    self.status_message = Some((
+                        "Installed elevated logon task and stopped stock 3DxVirtualLCD.exe."
+                            .to_string(),
+                        false,
+                    ));
+                } else {
+                    self.status_message = Some((
+                        "UAC finished, but SMEOrbitalHudStopStockLCD task was not registered. Check hud.log."
+                            .to_string(),
+                        true,
+                    ));
+                }
+            }
+            Ok(false) => {
+                self.status_message = Some(("UAC prompt was cancelled.".to_string(), true));
+            }
+            Err(e) => {
+                self.status_message = Some((e, true));
+            }
+        }
+    }
+
+    fn handle_remove_logon_task(&mut self) {
+        match dxcore::run_self_elevated("--elevated-remove-logon-task") {
+            Ok(true) => {
+                self.logon_task_installed = dxcore::is_logon_task_installed();
+                self.status_message = Some(("Removed elevated logon task.".to_string(), false));
+            }
+            Ok(false) => {
+                self.status_message = Some(("UAC prompt was cancelled.".to_string(), true));
+            }
+            Err(e) => {
+                self.status_message = Some((e, true));
+            }
+        }
+    }
+
     fn handle_stop_stock_lcd(&mut self) {
         match dxcore::stop_process_by_name("3DxVirtualLCD.exe") {
             StopResult::Stopped | StopResult::NotRunning => {
@@ -652,6 +699,20 @@ impl SmeOrbitalApp {
                             tokens::STATUS_OK
                         };
                         ui.label(RichText::new(msg).small().color(col));
+                    } else if snap.last_tiff_bytes > 0 {
+                        let mode = if self.state.compress_tiff {
+                            "LZW"
+                        } else {
+                            "24-bpp raw"
+                        };
+                        let kb = snap.last_tiff_bytes as f32 / 1024.0;
+                        ui.label(
+                            RichText::new(format!(
+                                "Output: sp3.lcdcfg.tiff ({kb:.1} KB, {mode})"
+                            ))
+                            .small()
+                            .color(tokens::INK_MUTED),
+                        );
                     } else {
                         ui.label(
                             RichText::new("Output target: sp3.lcdcfg.tiff (24-bpp TIFF)")
@@ -693,7 +754,7 @@ impl SmeOrbitalApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button("App", |ui| {
+                        dropdown_menu(ui, "App", |ui| {
                             if ui.button("Open Config Folder").clicked() {
                                 ui.close();
                                 dxcore::open_folder_in_explorer(&dxcore::dark_mode_dir());
@@ -711,7 +772,7 @@ impl SmeOrbitalApp {
                             }
                         });
 
-                        ui.menu_button("Restore", |ui| {
+                        dropdown_menu(ui, "Restore", |ui| {
                             if ui.button("Restore Current Preset Defaults").clicked() {
                                 ui.close();
                                 self.handle_restore_preset_defaults();
@@ -763,7 +824,45 @@ impl SmeOrbitalApp {
     }
 
     fn render_notices(&mut self, ui: &mut egui::Ui, snap: &WorkerSnapshot) {
-        if let Some(notice) = &self.first_run_notice.clone() {
+        if self.stock_lcd_running && !snap.write_paused {
+            egui::Frame::new()
+                .fill(tokens::NOTICE_BG)
+                .stroke(Stroke::new(1.0, tokens::NOTICE_STROKE))
+                .corner_radius(tokens::RADIUS_FRAME)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(
+                                "Stock 3DxVirtualLCD.exe is running and will flash white screens on app switches.",
+                            )
+                            .color(tokens::INK_PRIMARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if !self.logon_task_installed
+                                && ui
+                                    .button("Block on Boot (UAC)")
+                                    .on_hover_text(
+                                        "Stops stock LCD now and installs an elevated logon task so it stays off after reboots",
+                                    )
+                                    .clicked()
+                            {
+                                self.handle_install_logon_task();
+                            }
+                            let stop_btn = egui::Button::new(
+                                RichText::new("Stop Now (UAC)").color(tokens::ACCENT_INK),
+                            )
+                            .fill(tokens::ACCENT_FILL)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(tokens::RADIUS_CONTROL);
+                            if ui.add(stop_btn).clicked() {
+                                self.handle_stop_stock_lcd();
+                            }
+                        });
+                    });
+                });
+            ui.add_space(tokens::SPACE_SM);
+        } else if let Some(notice) = &self.first_run_notice.clone() {
             egui::Frame::new()
                 .fill(tokens::NOTICE_BG)
                 .stroke(Stroke::new(1.0, tokens::NOTICE_STROKE))
@@ -1186,75 +1285,60 @@ impl SmeOrbitalApp {
                 "Not found (Ensure 3Dconnexion 3DxWare 10 is installed)".to_string()
             });
 
-        section_subhead(ui, "Resolved driver & storage paths");
-        egui::Grid::new("sys_paths_grid")
-            .num_columns(2)
-            .spacing([16.0, 6.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new("3DxWinCore").color(tokens::INK_SECONDARY));
-                ui.label(RichText::new(&core_text).monospace().small());
-                ui.end_row();
-
-                ui.label(RichText::new("State file").color(tokens::INK_SECONDARY));
-                ui.label(
-                    RichText::new(theme::state_file_path().display().to_string())
-                        .monospace()
-                        .small(),
-                );
-                ui.end_row();
-
-                ui.label(RichText::new("Hardware output").color(tokens::INK_SECONDARY));
-                ui.label(
-                    RichText::new(dxcore::tiff_path().display().to_string())
-                        .monospace()
-                        .small(),
-                );
-                ui.end_row();
-            });
-
-        ui.add_space(tokens::SPACE_MD);
-        draw_hairline(ui, tokens::HAIRLINE);
-        ui.add_space(tokens::SPACE_SM);
-
-        section_subhead(ui, "Stock LCD process & Windows startup");
-        ui.horizontal(|ui| {
-            let lcd_status = if self.stock_lcd_running {
-                RichText::new("Stock 3DxVirtualLCD.exe: RUNNING (may cause bright flashes)")
-                    .color(tokens::STATUS_WARN)
-            } else {
-                RichText::new("Stock 3DxVirtualLCD.exe: STOPPED").color(tokens::STATUS_OK)
-            };
-            ui.label(lcd_status);
-            ui.add_space(tokens::SPACE_SM);
-            if self.stock_lcd_running && ui.button("Stop Stock LCD").clicked() {
-                self.handle_stop_stock_lcd();
-            }
-            if !self.stock_lcd_running && ui.button("Restart Stock LCD").clicked() {
-                self.handle_restore_stock_lcd();
-            }
-            if ui
-                .button("Disable Stock 16-Frame Animations")
-                .on_hover_text("Sets stock 3DxVirtualLCD animation frame counts to 1 inside user.config")
-                .clicked()
-            {
-                match dxcore::disable_stock_animations() {
-                    Ok(n) => {
-                        self.status_message = Some((
-                            format!("Updated {n} 3DxVirtualLCD user.config file(s)."),
-                            false,
-                        ));
-                    }
-                    Err(e) => self.status_message = Some((e, true)),
-                }
-            }
-        });
-
-        ui.add_space(tokens::SPACE_SM);
-        if pill_toggle(
+        // 1. Stock LCD Process Control
+        let (stock_badge, stock_col) = if self.stock_lcd_running {
+            ("Running", tokens::STATUS_WARN)
+        } else {
+            ("Stopped", tokens::STATUS_OK)
+        };
+        let mut stop_stock = false;
+        let mut restart_stock = false;
+        setting_card(
             ui,
-            "Launch SME Orbital HUD on Windows startup (--minimized)",
-            &mut self.state.startup_enabled,
-        ) {
+            "Stock 3DxVirtualLCD.exe",
+            "3Dconnexion's stock renderer writes white frames on window switches unless stopped.",
+            Some((stock_badge, stock_col)),
+            |ui| {
+                if self.stock_lcd_running {
+                    let btn = egui::Button::new(
+                        RichText::new("Stop Stock LCD (UAC)").color(tokens::ACCENT_INK),
+                    )
+                    .fill(tokens::ACCENT_FILL)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(tokens::RADIUS_CONTROL);
+                    if ui.add(btn).clicked() {
+                        stop_stock = true;
+                    }
+                } else if ui.button("Restart Stock LCD").clicked() {
+                    restart_stock = true;
+                }
+            },
+        );
+        if stop_stock {
+            self.handle_stop_stock_lcd();
+        }
+        if restart_stock {
+            self.handle_restore_stock_lcd();
+        }
+
+        ui.add_space(tokens::SPACE_SM);
+
+        // 2. Windows Auto-Launch
+        let mut startup_toggled = false;
+        let mut startup_val = self.state.startup_enabled;
+        setting_card(
+            ui,
+            "Launch at Windows login",
+            "Starts SME Orbital HUD silently in the system tray (--minimized) via HKCU Run.",
+            None,
+            |ui| {
+                if pill_toggle_only(ui, &mut startup_val) {
+                    startup_toggled = true;
+                }
+            },
+        );
+        if startup_toggled {
+            self.state.startup_enabled = startup_val;
             match dxcore::set_startup_enabled(self.state.startup_enabled) {
                 Ok(()) => {
                     let _ = theme::save_state(&self.state);
@@ -1274,32 +1358,125 @@ impl SmeOrbitalApp {
             }
         }
 
-        ui.add_space(6.0);
+        ui.add_space(tokens::SPACE_SM);
+
+        // 3. Elevated Logon Blocker Task
+        let (task_badge, task_col) = if self.logon_task_installed {
+            ("Installed", tokens::STATUS_OK)
+        } else {
+            ("Not installed", tokens::INK_MUTED)
+        };
+        let mut install_task = false;
+        let mut remove_task = false;
+        setting_card(
+            ui,
+            "Zero-flash boot blocker task",
+            "Stops uiAccess stock 3DxVirtualLCD.exe 6s after login without prompting UAC on boot.",
+            Some((task_badge, task_col)),
+            |ui| {
+                if self.logon_task_installed {
+                    if ui.button("Remove Task (UAC)").clicked() {
+                        remove_task = true;
+                    }
+                } else if ui.button("Install Task (UAC)").clicked() {
+                    install_task = true;
+                }
+            },
+        );
+        if install_task {
+            self.handle_install_logon_task();
+        }
+        if remove_task {
+            self.handle_remove_logon_task();
+        }
+
+        ui.add_space(tokens::SPACE_SM);
+
+        // 4. TIFF Payload Compression
+        let mut comp_toggled = false;
+        let mut comp_val = self.state.compress_tiff;
+        setting_card(
+            ui,
+            "Compress TIFF output (LZW)",
+            "Cuts sp3.lcdcfg.tiff from 288 KB to ~15-40 KB per frame. Disable if your hardware stops updating.",
+            None,
+            |ui| {
+                if pill_toggle_only(ui, &mut comp_val) {
+                    comp_toggled = true;
+                }
+            },
+        );
+        if comp_toggled {
+            self.state.compress_tiff = comp_val;
+            self.worker.send(WorkerCommand::SetCompression(comp_val));
+            let _ = theme::save_state(&self.state);
+            self.status_message = Some((
+                if comp_val {
+                    "Enabled LZW TIFF compression (5).".to_string()
+                } else {
+                    "Switched back to uncompressed 24-bpp TIFF.".to_string()
+                },
+                false,
+            ));
+        }
+
+        ui.add_space(tokens::SPACE_MD);
+        draw_hairline(ui, tokens::HAIRLINE);
+        ui.add_space(tokens::SPACE_SM);
+
+        // 5. Driver Paths & Maintenance
         ui.horizontal(|ui| {
-            if self.logon_task_installed {
-                ui.label(
-                    RichText::new("Elevated Logon Blocker Task: INSTALLED")
-                        .color(tokens::STATUS_OK),
-                );
-                if ui.button("Remove Logon Task (UAC)").clicked() {
-                    let _ = dxcore::run_self_elevated("--elevated-remove-logon-task");
-                    self.logon_task_installed = dxcore::is_logon_task_installed();
+            section_subhead(ui, "Driver & storage paths");
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Open Config Folder").clicked() {
+                    dxcore::open_folder_in_explorer(&dxcore::dark_mode_dir());
                 }
-            } else {
-                ui.label(
-                    RichText::new(
-                        "Elevated Logon Blocker Task: Not installed (optional zero-flash boot task)",
+                if ui
+                    .button("Set 1-Frame Transitions")
+                    .on_hover_text(
+                        "Sets stock 3DxVirtualLCD animation frame counts to 1 inside user.config",
                     )
-                    .color(tokens::INK_SECONDARY),
-                );
-                if ui.button("Install Elevated Logon Task (UAC)").clicked()
-                    && let Ok(true) = dxcore::run_self_elevated("--elevated-install-logon-task")
+                    .clicked()
                 {
-                    self.logon_task_installed = dxcore::is_logon_task_installed();
-                    self.stock_lcd_running = dxcore::is_process_running("3DxVirtualLCD.exe");
+                    match dxcore::disable_stock_animations() {
+                        Ok(n) => {
+                            self.status_message = Some((
+                                format!("Updated {n} 3DxVirtualLCD user.config file(s)."),
+                                false,
+                            ));
+                        }
+                        Err(e) => self.status_message = Some((e, true)),
+                    }
                 }
-            }
+            });
         });
+
+        egui::Grid::new("sys_paths_grid")
+            .num_columns(2)
+            .spacing([16.0, 5.0])
+            .show(ui, |ui| {
+                ui.label(RichText::new("3DxWinCore").small().color(tokens::INK_MUTED));
+                ui.label(RichText::new(&core_text).monospace().small().color(tokens::INK_SECONDARY));
+                ui.end_row();
+
+                ui.label(RichText::new("State file").small().color(tokens::INK_MUTED));
+                ui.label(
+                    RichText::new(theme::state_file_path().display().to_string())
+                        .monospace()
+                        .small()
+                        .color(tokens::INK_SECONDARY),
+                );
+                ui.end_row();
+
+                ui.label(RichText::new("Hardware output").small().color(tokens::INK_MUTED));
+                ui.label(
+                    RichText::new(dxcore::tiff_path().display().to_string())
+                        .monospace()
+                        .small()
+                        .color(tokens::INK_SECONDARY),
+                );
+                ui.end_row();
+            });
     }
 }
 
@@ -1481,11 +1658,17 @@ fn swatch_well(ui: &mut egui::Ui, label: &str, color: &mut RgbaColor) -> bool {
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let mut rgb = color.to_rgb_array();
-                if ui.color_edit_button_srgb(&mut rgb).changed() {
-                    color.set_from_rgb_array(rgb);
-                    changed = true;
-                }
+                egui::Frame::new()
+                    .stroke(Stroke::new(1.0, tokens::HAIRLINE_STRONG))
+                    .corner_radius(CornerRadius::same(4))
+                    .inner_margin(Margin::same(1))
+                    .show(ui, |ui| {
+                        let mut rgb = color.to_rgb_array();
+                        if ui.color_edit_button_srgb(&mut rgb).changed() {
+                            color.set_from_rgb_array(rgb);
+                            changed = true;
+                        }
+                    });
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new(label).size(12.5).color(tokens::INK_PRIMARY));
@@ -1569,7 +1752,7 @@ fn hairline_slider(
         ui.label(RichText::new(label).small().color(tokens::INK_SECONDARY));
         ui.add_space(6.0);
 
-        let track_w = (ui.available_width() - 56.0).max(80.0);
+        let track_w = (ui.available_width() - 56.0).clamp(80.0, 210.0);
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(track_w, 20.0), Sense::click_and_drag());
 
@@ -1624,53 +1807,57 @@ fn hairline_slider(
     changed
 }
 
+fn pill_toggle_only(ui: &mut egui::Ui, checked: &mut bool) -> bool {
+    let mut changed = false;
+    let pill_w = 28.0;
+    let pill_h = 16.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::click());
+
+    if resp.clicked() {
+        *checked = !*checked;
+        changed = true;
+    }
+
+    let bg = if *checked {
+        tokens::ACCENT_FILL
+    } else {
+        tokens::BG_SURFACE
+    };
+    let border = if *checked {
+        tokens::ACCENT
+    } else if resp.hovered() {
+        tokens::HAIRLINE_STRONG
+    } else {
+        tokens::HAIRLINE
+    };
+
+    let p = ui.painter();
+    p.rect(
+        rect,
+        CornerRadius::same(8),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+
+    let dot_x = if *checked {
+        rect.right() - 8.0
+    } else {
+        rect.left() + 8.0
+    };
+    let dot_col = if *checked {
+        tokens::ACCENT_INK
+    } else {
+        tokens::INK_SECONDARY
+    };
+    p.circle_filled(Pos2::new(dot_x, rect.center().y), 5.0, dot_col);
+    changed
+}
+
 fn pill_toggle(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        let pill_w = 28.0;
-        let pill_h = 16.0;
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(pill_w, pill_h), Sense::click());
-
-        if resp.clicked() {
-            *checked = !*checked;
-            changed = true;
-        }
-
-        let bg = if *checked {
-            tokens::ACCENT_FILL
-        } else {
-            tokens::BG_SURFACE
-        };
-        let border = if *checked {
-            tokens::ACCENT
-        } else if resp.hovered() {
-            tokens::HAIRLINE_STRONG
-        } else {
-            tokens::HAIRLINE
-        };
-
-        let p = ui.painter();
-        p.rect(
-            rect,
-            CornerRadius::same(8),
-            bg,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
-
-        let dot_x = if *checked {
-            rect.right() - 8.0
-        } else {
-            rect.left() + 8.0
-        };
-        let dot_col = if *checked {
-            tokens::ACCENT_INK
-        } else {
-            tokens::INK_SECONDARY
-        };
-        p.circle_filled(Pos2::new(dot_x, rect.center().y), 5.0, dot_col);
-
+        changed |= pill_toggle_only(ui, checked);
         let lbl = ui
             .label(
                 RichText::new(label)
@@ -1688,6 +1875,75 @@ fn pill_toggle(ui: &mut egui::Ui, label: &str, checked: &mut bool) -> bool {
         }
     });
     changed
+}
+
+fn setting_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    status: Option<(&str, Color32)>,
+    add_action: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::new()
+        .fill(tokens::BG_WELL)
+        .stroke(Stroke::new(1.0, tokens::HAIRLINE))
+        .corner_radius(tokens::RADIUS_FRAME)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(title)
+                                .size(13.0)
+                                .strong()
+                                .color(tokens::INK_PRIMARY),
+                        );
+                        if let Some((badge, col)) = status {
+                            ui.add_space(6.0);
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28))
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 120),
+                                ))
+                                .corner_radius(CornerRadius::same(3))
+                                .inner_margin(Margin::symmetric(6, 1))
+                                .show(ui, |ui| {
+                                    ui.label(RichText::new(badge).small().color(col));
+                                });
+                        }
+                    });
+                    ui.label(RichText::new(description).small().color(tokens::INK_SECONDARY));
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    add_action(ui);
+                });
+            });
+        });
+}
+
+fn dropdown_menu(
+    ui: &mut egui::Ui,
+    label: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> egui::InnerResponse<Option<()>> {
+    let res = ui.menu_button(format!("{label}   "), add_contents);
+    let r = res.response.rect;
+    let cx = r.right() - 10.0;
+    let cy = r.center().y + 1.0;
+    let pts = vec![
+        Pos2::new(cx - 3.5, cy - 2.0),
+        Pos2::new(cx + 3.5, cy - 2.0),
+        Pos2::new(cx, cy + 2.5),
+    ];
+    ui.painter().add(egui::Shape::convex_polygon(
+        pts,
+        tokens::INK_SECONDARY,
+        Stroke::NONE,
+    ));
+    res
 }
 
 fn palette_group(

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use notify::{Event, RecursiveMode, Watcher};
 
@@ -13,12 +13,13 @@ use crate::dxcore;
 use crate::lcdcfg::{self, HudState};
 use crate::renderer::{
     ALL_KEYS, CachedAppRenderAssets, CachedButtonRender, HUD_HEIGHT, HUD_WIDTH, HudRenderer,
-    encode_uncompressed_tiff_24bpp, format_app_title, recolor_icon,
+    encode_tiff_24bpp, format_app_title, recolor_icon,
 };
 use crate::theme::ThemeConfig;
 
 pub enum WorkerCommand {
     UpdateTheme(ThemeConfig),
+    SetCompression(bool),
     SetSimulatedPress(Option<String>),
     SetPaused(bool),
     ForceRefresh,
@@ -35,6 +36,7 @@ pub struct WorkerSnapshot {
     pub dom: bool,
     pub com_connected: bool,
     pub write_paused: bool,
+    pub last_tiff_bytes: usize,
     pub last_error: Option<String>,
 }
 
@@ -49,6 +51,7 @@ impl Default for WorkerSnapshot {
             dom: false,
             com_connected: false,
             write_paused: false,
+            last_tiff_bytes: 0,
             last_error: None,
         }
     }
@@ -93,7 +96,7 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    pub fn start(initial_theme: ThemeConfig) -> Self {
+    pub fn start(initial_theme: ThemeConfig, initial_compress_tiff: bool) -> Self {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let wake = Arc::new(WakeSignal::default());
         let repaint_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
@@ -108,7 +111,15 @@ impl WorkerHandle {
         let join = thread::Builder::new()
             .name("hud-render-worker".to_string())
             .spawn(move || {
-                run_worker_loop(initial_theme, rx, w_wake, w_ctx, w_snap, w_exit);
+                run_worker_loop(
+                    initial_theme,
+                    initial_compress_tiff,
+                    rx,
+                    w_wake,
+                    w_ctx,
+                    w_snap,
+                    w_exit,
+                );
             })
             .expect("spawn render worker");
 
@@ -165,6 +176,7 @@ struct CachedRawProfile {
 
 fn run_worker_loop(
     initial_theme: ThemeConfig,
+    initial_compress_tiff: bool,
     rx: mpsc::Receiver<WorkerCommand>,
     wake: Arc<WakeSignal>,
     repaint_ctx: Arc<Mutex<Option<egui::Context>>>,
@@ -176,16 +188,26 @@ fn run_worker_loop(
     let lcd_cfg = dxcore::lcd_cfg_path();
     let tiff_path = dxcore::tiff_path();
 
+    let last_self_write: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let watch_self_write = Arc::clone(&last_self_write);
     let watch_wake = Arc::clone(&wake);
     let mut watcher = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(ev) = res {
-            let relevant = ev.paths.iter().any(|p| {
-                p.file_name().is_some_and(|n| {
-                    n.eq_ignore_ascii_case("LCDCfg.xml")
-                        || n.eq_ignore_ascii_case("sp3.lcdcfg.tiff")
-                })
+            let has_cfg = ev
+                .paths
+                .iter()
+                .any(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("LCDCfg.xml")));
+            let has_tiff = ev.paths.iter().any(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("sp3.lcdcfg.tiff"))
             });
-            if relevant || ev.paths.is_empty() {
+            let recent_self = watch_self_write
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+
+            if has_cfg || ev.paths.is_empty() || (has_tiff && !recent_self) {
                 watch_wake.notify();
             }
         }
@@ -199,6 +221,7 @@ fn run_worker_loop(
     let mut com = ProfileComClient::new();
     let mut renderer = HudRenderer::new();
     let mut theme = initial_theme;
+    let mut compress_tiff = initial_compress_tiff;
     let mut theme_gen: u64 = 1;
     let mut sim_press: Option<String> = None;
     let mut paused = false;
@@ -206,10 +229,12 @@ fn run_worker_loop(
     let mut raw_cache: HashMap<String, CachedRawProfile> = HashMap::new();
     let mut render_cache: HashMap<String, CachedAppRenderAssets> = HashMap::new();
 
-    let mut last_written_tiff: Option<Vec<u8>> = None;
+    let mut last_written_meta: Option<(u64, SystemTime)> = None;
+    let mut last_tiff_bytes: usize = 0;
     let mut last_hw_state_key = String::new();
     let mut last_preview_key = String::new();
     let mut pending_write = false;
+    let mut pending_theme_hw_at: Option<Instant> = None;
     let mut force_refresh = true;
     let mut frame_seq: u64 = 0;
 
@@ -225,6 +250,13 @@ fn run_worker_loop(
                         theme_changed = true;
                         renderer.invalidate_base();
                         render_cache.clear();
+                    }
+                }
+                WorkerCommand::SetCompression(c) => {
+                    if compress_tiff != c {
+                        compress_tiff = c;
+                        last_written_meta = None;
+                        pending_theme_hw_at = Some(Instant::now());
                     }
                 }
                 WorkerCommand::SetSimulatedPress(p) => {
@@ -376,16 +408,37 @@ fn run_worker_loop(
 
         let assets = render_cache.get(&assets_key).expect("render assets");
         let hw_base_key = format!("{}|{theme_gen}", state.base_key(&raw_profile.key));
-        let hw_state_key = format!("{}|{theme_gen}", state.state_key(&raw_profile.key));
+        let hw_state_key = format!(
+            "{}|{theme_gen}|c={}",
+            state.state_key(&raw_profile.key),
+            compress_tiff as u8
+        );
         let preview_key = format!("{hw_state_key}|sim={}", sim_press.as_deref().unwrap_or(""));
 
-        let tiff_is_ours = is_tiff_ours(&tiff_path, last_written_tiff.as_deref());
-        let need_hw_render =
-            !paused && (!tiff_is_ours || pending_write || force_refresh || theme_changed || hw_state_key != last_hw_state_key);
+        if theme_changed {
+            // Coalesce rapid UI color/slider drags (50ms) while keeping preview instant
+            pending_theme_hw_at = Some(Instant::now() + Duration::from_millis(50));
+        }
+        let debounce_due = pending_theme_hw_at.is_some_and(|t| Instant::now() >= t);
+
+        let tiff_is_ours = is_tiff_ours(&tiff_path, last_written_meta);
+        let state_changed = state.state_key(&raw_profile.key)
+            != last_hw_state_key
+                .split('|')
+                .take(4)
+                .collect::<Vec<_>>()
+                .join("|");
+        let need_hw_render = !paused
+            && (!tiff_is_ours
+                || pending_write
+                || force_refresh
+                || debounce_due
+                || (hw_state_key != last_hw_state_key && (state_changed || pending_theme_hw_at.is_none())));
         let need_preview =
             preview_changed || theme_changed || force_refresh || preview_key != last_preview_key;
 
         if need_hw_render {
+            pending_theme_hw_at = None;
             let rgba = renderer.render_frame(
                 &hw_base_key,
                 &state,
@@ -393,14 +446,16 @@ fn run_worker_loop(
                 &theme,
                 force_refresh || theme_changed,
             );
-            let tiff_bytes = encode_uncompressed_tiff_24bpp(&rgba, HUD_WIDTH, HUD_HEIGHT);
-            let same_bytes = last_written_tiff.as_deref() == Some(tiff_bytes.as_slice());
+            let tiff_bytes = encode_tiff_24bpp(&rgba, HUD_WIDTH, HUD_HEIGHT, compress_tiff);
+            last_tiff_bytes = tiff_bytes.len();
 
-            if same_bytes && tiff_is_ours {
-                last_hw_state_key = hw_state_key.clone();
-                pending_write = false;
-            } else if write_bytes_quick(&tiff_path, &tiff_bytes) {
-                last_written_tiff = Some(tiff_bytes);
+            if let Ok(mut g) = last_self_write.lock() {
+                *g = Some(Instant::now());
+            }
+            if write_bytes_quick(&tiff_path, &tiff_bytes) {
+                last_written_meta = fs::metadata(&tiff_path)
+                    .ok()
+                    .and_then(|m| Some((m.len(), m.modified().ok()?)));
                 last_hw_state_key = hw_state_key.clone();
                 pending_write = false;
             } else {
@@ -417,6 +472,7 @@ fn run_worker_loop(
                     &state,
                     com.is_connected(),
                     paused,
+                    last_tiff_bytes,
                     com_err.clone(),
                 );
                 last_preview_key = preview_key.clone();
@@ -444,6 +500,7 @@ fn run_worker_loop(
                 &state,
                 com.is_connected(),
                 paused,
+                last_tiff_bytes,
                 com_err,
             );
             last_preview_key = preview_key;
@@ -451,8 +508,14 @@ fn run_worker_loop(
 
         force_refresh = false;
 
-        let wait_ms = if pending_write { 10 } else { 2500 };
-        wake.wait_timeout(Duration::from_millis(wait_ms));
+        let wait_dur = if pending_write {
+            Duration::from_millis(10)
+        } else if let Some(at) = pending_theme_hw_at {
+            at.saturating_duration_since(Instant::now()).max(Duration::from_millis(5))
+        } else {
+            Duration::from_millis(2500)
+        };
+        wake.wait_timeout(wait_dur);
     }
 }
 
@@ -466,6 +529,7 @@ fn update_snapshot(
     state: &HudState,
     com_connected: bool,
     write_paused: bool,
+    last_tiff_bytes: usize,
     last_error: Option<String>,
 ) {
     *frame_seq = frame_seq.wrapping_add(1);
@@ -478,6 +542,7 @@ fn update_snapshot(
         g.dom = state.dom;
         g.com_connected = com_connected;
         g.write_paused = write_paused;
+        g.last_tiff_bytes = last_tiff_bytes;
         g.last_error = last_error;
     }
     if let Ok(guard) = repaint_ctx.lock()
@@ -487,17 +552,17 @@ fn update_snapshot(
     }
 }
 
-fn is_tiff_ours(path: &PathBuf, last_written: Option<&[u8]>) -> bool {
-    let Some(expected) = last_written else {
+fn is_tiff_ours(path: &PathBuf, expected: Option<(u64, SystemTime)>) -> bool {
+    let Some((exp_len, exp_mtime)) = expected else {
         return false;
     };
     let Ok(meta) = fs::metadata(path) else {
         return false;
     };
-    if meta.len() != expected.len() as u64 {
+    if meta.len() != exp_len {
         return false;
     }
-    fs::read(path).is_ok_and(|cur| cur == expected)
+    meta.modified().is_ok_and(|m| m == exp_mtime)
 }
 
 fn write_bytes_quick(path: &PathBuf, data: &[u8]) -> bool {

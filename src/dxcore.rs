@@ -382,30 +382,73 @@ pub fn is_logon_task_installed() -> bool {
 
 pub fn install_elevated_logon_task() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let ps_cmd = format!(
-        "Start-Sleep -Seconds 6; Stop-Process -Name 3DxVirtualLCD -Force -ErrorAction SilentlyContinue; Start-Process -FilePath '{}' -ArgumentList '--minimized'",
-        exe.display()
+    let exe_escaped = exe
+        .display()
+        .to_string()
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+
+    // Use Task Scheduler XML import to avoid schtasks /TR's 261-char limit and battery restrictions
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+  <Triggers>\r\n\
+    <LogonTrigger>\r\n\
+      <Enabled>true</Enabled>\r\n\
+    </LogonTrigger>\r\n\
+  </Triggers>\r\n\
+  <Principals>\r\n\
+    <Principal id=\"Author\">\r\n\
+      <LogonType>InteractiveToken</LogonType>\r\n\
+      <RunLevel>HighestAvailable</RunLevel>\r\n\
+    </Principal>\r\n\
+  </Principals>\r\n\
+  <Settings>\r\n\
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n\
+    <AllowHardTerminate>true</AllowHardTerminate>\r\n\
+    <StartWhenAvailable>true</StartWhenAvailable>\r\n\
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\r\n\
+    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n\
+    <Enabled>true</Enabled>\r\n\
+    <Hidden>true</Hidden>\r\n\
+    <ExecutionTimeLimit>PT2M</ExecutionTimeLimit>\r\n\
+  </Settings>\r\n\
+  <Actions Context=\"Author\">\r\n\
+    <Exec>\r\n\
+      <Command>{exe_escaped}</Command>\r\n\
+      <Arguments>--elevated-boot-guard</Arguments>\r\n\
+    </Exec>\r\n\
+  </Actions>\r\n\
+</Task>\r\n"
     );
-    let tr = format!("powershell.exe -NoProfile -WindowStyle Hidden -Command \"{ps_cmd}\"");
+
+    let dir = dark_mode_dir();
+    let _ = fs::create_dir_all(&dir);
+    let xml_path = dir.join("logon-task.xml");
+    fs::write(&xml_path, xml.as_bytes()).map_err(|e| format!("write task xml: {e}"))?;
+
     let out = Command::new("schtasks")
         .args([
             "/Create",
             "/TN",
             LOGON_TASK_NAME,
-            "/SC",
-            "ONLOGON",
-            "/RL",
-            "HIGHEST",
+            "/XML",
+            &xml_path.to_string_lossy(),
             "/F",
-            "/TR",
-            &tr,
         ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("schtasks failed: {e}"))?;
 
+    let _ = fs::remove_file(&xml_path);
+
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Err(if !stderr.is_empty() { stderr } else { stdout });
     }
     let _ = Command::new("schtasks")
         .args(["/Delete", "/TN", LEGACY_TASK_NAME, "/F"])

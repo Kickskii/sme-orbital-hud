@@ -44,13 +44,13 @@ If COM omits an application icon, `dxcore::extract_exe_icon_rgba` falls back to 
 
 ### Render cache and hardware TIFF writer (`renderer.rs`, `worker.rs`, `theme.rs`)
 
-`worker.rs` caches decoded profile payloads (`raw_cache`) and theme-tinted glyph bitmaps (`render_cache`), regenerating the static `tiny-skia` base pixmap (`canvas`, `header`, matrix rules/brackets, idle keys) only when theme settings or active assignments change. During rapid key presses, only pressed key rectangles are composited atop a clone of `base_pixmap`.
+`worker.rs` caches decoded profile payloads (`raw_cache`) and theme-tinted glyph bitmaps (`render_cache`), regenerating the static `tiny-skia` base pixmap (`canvas`, `header`, matrix rules/brackets, idle keys) only when theme settings or active assignments change. During rapid key presses, only pressed key rectangles are composited atop a clone of `base_pixmap`. Rapid UI slider drags are coalesced (`50 ms`) for disk/USB output, self-write `notify` events are filtered within `250 ms`, and `is_tiff_ours` verifies metadata (`len` and `modified()`) without periodic full-file reads.
 
-`encode_uncompressed_tiff_24bpp` writes an exact `Format24bppRgb` uncompressed Baseline TIFF header (`180`-byte IFD + `288,000`-byte pixel payload) matching `CWinUSBLCDMgr`'s expectations, retrying briefly on sharing violations while `3DxService.exe` reads `sp3.lcdcfg.tiff`.
+`encode_tiff_24bpp` writes an exact `Format24bppRgb` Baseline TIFF (`180`-byte IFD + either `288,000`-byte uncompressed payload or optional MSB-first LZW Compression `5` reducing frames to ~24 KB), retrying briefly on sharing violations while `3DxService.exe` reads `sp3.lcdcfg.tiff`.
 
 > **Privilege note on `uiAccess="true"`**
 >
-> 3Dconnexion signs `3DxVirtualLCD.exe` with `uiAccess="true"` in its manifest. Unprivileged callers cannot spawn `uiAccess` processes via `CreateProcessW` and receive `ERROR_ACCESS_DENIED` when attempting to terminate an already elevated stock instance. Consequently, **Restore Stock 3DxVirtualLCD** (`dxcore::restart_stock_lcd`) launches it via `ShellExecuteExW("open")`, while stopping an elevated instance triggers an on-demand UAC prompt (`ShellExecuteExW("runas")` calling `--elevated-stop-stock` or `--elevated-install-logon-task`).
+> 3Dconnexion signs `3DxVirtualLCD.exe` with `uiAccess="true"` in its manifest. Unprivileged callers cannot spawn `uiAccess` processes via `CreateProcessW` and receive `ERROR_ACCESS_DENIED` when attempting to terminate an already elevated stock instance. Consequently, **Restore Stock 3DxVirtualLCD** (`dxcore::restart_stock_lcd`) launches it via `ShellExecuteExW("open")`, while stopping an elevated instance triggers an on-demand UAC prompt (`ShellExecuteExW("runas")` calling `--elevated-stop-stock` or `--elevated-install-logon-task`, which registers an XML Task Scheduler logon entry running `--elevated-boot-guard` to catch delayed `3DxService` spawns at login).
 
 ## Linking and OS footprint
 
