@@ -935,27 +935,17 @@ pub fn format_app_title(raw: &str) -> String {
     s
 }
 
-/// Reusable scratch buffers for allocation-free 24-bpp Baseline & LZW TIFF encoding.
+/// Reusable scratch buffer for allocation-free 24-bpp Baseline TIFF encoding.
+///
+/// HIDDev.dll (`WINUSBLCD.cpp`) expects uncompressed (`Compression = 1`) 24-bpp RGB TIFFs on disk
+/// and applies its own `LCD_Send_Header_comp` compression when writing USB Bulk OUT packets.
 pub struct TiffEncoderScratch {
     rgb: Vec<u8>,
-    slots_kv: Vec<u32>,
-    slots_gen: Vec<u16>,
-    gen_id: u16,
-    lzw_out: Vec<u8>,
 }
 
 impl TiffEncoderScratch {
-    const HASH_CAP: usize = 8192;
-    const HASH_MASK: usize = Self::HASH_CAP - 1;
-
     pub fn new() -> Self {
-        Self {
-            rgb: Vec::new(),
-            slots_kv: vec![0; Self::HASH_CAP],
-            slots_gen: vec![0; Self::HASH_CAP],
-            gen_id: 1,
-            lzw_out: Vec::new(),
-        }
+        Self { rgb: Vec::new() }
     }
 }
 
@@ -965,13 +955,12 @@ impl Default for TiffEncoderScratch {
     }
 }
 
-/// Encodes straight RGBA bytes (`width * height * 4`) into a 24-bpp Baseline TIFF
-/// (`Format24bppRgb`, Compression=None(1) or LZW(5), 96 DPI), reusing scratch allocations.
+/// Encodes straight RGBA bytes (`width * height * 4`) into an uncompressed 24-bpp Baseline TIFF
+/// (`Format24bppRgb`, Compression=None(1), 96 DPI), reusing scratch allocations across frames.
 pub fn encode_tiff_24bpp_into(
     rgba: &[u8],
     width: u32,
     height: u32,
-    lzw: bool,
     scratch: &mut TiffEncoderScratch,
     out: &mut Vec<u8>,
 ) {
@@ -985,28 +974,16 @@ pub fn encode_tiff_24bpp_into(
         scratch.rgb.push(px[1]);
         scratch.rgb.push(px[2]);
     }
-    if !lzw {
-        write_baseline_tiff_24bpp_into(width, height, 1, &scratch.rgb, out);
-        return;
-    }
-    lzw_encode_tiff_into(scratch);
-    write_baseline_tiff_24bpp_into(width, height, 5, &scratch.lzw_out, out);
-}
-
-/// Encodes straight RGBA bytes (`width * height * 4`) into a 24-bpp Baseline TIFF
-/// (`Format24bppRgb`, Compression=None(1) or LZW(5), 96 DPI).
-pub fn encode_tiff_24bpp(rgba: &[u8], width: u32, height: u32, lzw: bool) -> Vec<u8> {
-    let mut scratch = TiffEncoderScratch::new();
-    let mut out = Vec::new();
-    encode_tiff_24bpp_into(rgba, width, height, lzw, &mut scratch, &mut out);
-    out
+    write_baseline_tiff_24bpp_into(width, height, 1, &scratch.rgb, out);
 }
 
 /// Encodes straight RGBA bytes (`width * height * 4`) into an uncompressed 24-bpp Baseline TIFF
-/// (`Format24bppRgb`, Compression=None, 96 DPI), matching what 3DxService's `CWinUSBLCDMgr` pushes.
-#[cfg_attr(not(test), allow(dead_code))]
+/// (`Format24bppRgb`, Compression=None(1), 96 DPI), matching what 3DxService's `CWinUSBLCDMgr` reads.
 pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
-    encode_tiff_24bpp(rgba, width, height, false)
+    let mut scratch = TiffEncoderScratch::new();
+    let mut out = Vec::new();
+    encode_tiff_24bpp_into(rgba, width, height, &mut scratch, &mut out);
+    out
 }
 
 fn write_baseline_tiff_24bpp_into(
@@ -1064,111 +1041,6 @@ fn write_baseline_tiff_24bpp_into(
     out.extend_from_slice(&1u32.to_le_bytes());
 
     out.extend_from_slice(strip_bytes);
-}
-
-fn bump_lzw_gen(gen_id: &mut u16, slots_gen: &mut [u16]) {
-    *gen_id = gen_id.wrapping_add(1);
-    if *gen_id == 0 {
-        slots_gen.fill(0);
-        *gen_id = 1;
-    }
-}
-
-/// TIFF 6.0 MSB-first LZW encoder (9..12-bit variable width with EarlyChange=1)
-/// using a 48 KiB L1/L2-friendly hash table with O(1) generation-stamped resets.
-fn lzw_encode_tiff_into(scratch: &mut TiffEncoderScratch) {
-    const CLEAR: u16 = 256;
-    const EOI: u16 = 257;
-    const FIRST_FREE: u16 = 258;
-    const MAX_CODE: u16 = 4094;
-
-    let TiffEncoderScratch {
-        rgb,
-        slots_kv,
-        slots_gen,
-        gen_id,
-        lzw_out,
-    } = scratch;
-
-    lzw_out.clear();
-    let est = rgb.len() / 4;
-    if lzw_out.capacity() < est {
-        lzw_out.reserve(est - lzw_out.capacity());
-    }
-    bump_lzw_gen(gen_id, slots_gen);
-
-    let mut bit_buf: u32 = 0;
-    let mut bit_count: u8 = 0;
-
-    let write_code = |code: u16, width: u8, buf: &mut u32, cnt: &mut u8, out: &mut Vec<u8>| {
-        *buf = (*buf << width) | (code as u32);
-        *cnt += width;
-        while *cnt >= 8 {
-            *cnt -= 8;
-            out.push((*buf >> *cnt) as u8);
-            *buf &= (1u32 << *cnt) - 1;
-        }
-    };
-
-    let mut next_code = FIRST_FREE;
-    let mut code_width: u8 = 9;
-
-    write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, lzw_out);
-
-    if rgb.is_empty() {
-        write_code(EOI, code_width, &mut bit_buf, &mut bit_count, lzw_out);
-        if bit_count > 0 {
-            lzw_out.push((bit_buf << (8 - bit_count)) as u8);
-        }
-        return;
-    }
-
-    let mut prefix = rgb[0] as u16;
-    for &b in &rgb[1..] {
-        let key = ((prefix as u32) << 8) | (b as u32);
-        let mut slot = ((key.wrapping_mul(0x9E37_79B1)) >> 19) as usize & TiffEncoderScratch::HASH_MASK;
-        let mut matched: Option<u16> = None;
-        loop {
-            if slots_gen[slot] != *gen_id {
-                slots_gen[slot] = *gen_id;
-                slots_kv[slot] = (key << 12) | (next_code as u32);
-                break;
-            }
-            let kv = slots_kv[slot];
-            if (kv >> 12) == key {
-                matched = Some((kv & 0x0FFF) as u16);
-                break;
-            }
-            slot = (slot + 1) & TiffEncoderScratch::HASH_MASK;
-        }
-
-        if let Some(code) = matched {
-            prefix = code;
-        } else {
-            write_code(prefix, code_width, &mut bit_buf, &mut bit_count, lzw_out);
-            next_code += 1;
-
-            if next_code == 512 {
-                code_width = 10;
-            } else if next_code == 1024 {
-                code_width = 11;
-            } else if next_code == 2048 {
-                code_width = 12;
-            } else if next_code >= MAX_CODE {
-                write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, lzw_out);
-                bump_lzw_gen(gen_id, slots_gen);
-                next_code = FIRST_FREE;
-                code_width = 9;
-            }
-            prefix = b as u16;
-        }
-    }
-
-    write_code(prefix, code_width, &mut bit_buf, &mut bit_count, lzw_out);
-    write_code(EOI, code_width, &mut bit_buf, &mut bit_count, lzw_out);
-    if bit_count > 0 {
-        lzw_out.push((bit_buf << (8 - bit_count)) as u8);
-    }
 }
 
 fn push_ifd_short(out: &mut Vec<u8>, tag: u16, count: u32, value: u32) {
@@ -1440,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn lzw_tiff_compresses_dark_hud_and_roundtrips() {
+    fn scratch_uncompressed_tiff_reuse_matches_exact() {
         let mut renderer = HudRenderer::new();
         let state = HudState::default();
         let assets = CachedAppRenderAssets {
@@ -1448,100 +1320,7 @@ mod tests {
             app_icon: None,
             buttons: HashMap::new(),
         };
-        let theme = ThemeConfig::default();
-        let rgba = renderer.render_frame("lzw", &state, &assets, &theme, true);
-        let tiff = encode_tiff_24bpp(&rgba, HUD_WIDTH, HUD_HEIGHT, true);
-        assert_eq!(&tiff[0..4], b"II\x2A\x00");
-        assert!(
-            tiff.len() < 60_000,
-            "expected LZW dark HUD <60KB, got {}",
-            tiff.len()
-        );
-
-        // Decode TIFF MSB-first LZW stream (EarlyChange=1) from offset 180
-        let stream = &tiff[180..];
-        let mut bit_pos = 0usize;
-        let read_code = |pos: &mut usize, width: u8| -> u16 {
-            let mut val = 0u32;
-            for _ in 0..width {
-                let byte = stream[*pos / 8];
-                let bit = (byte >> (7 - (*pos % 8))) & 1;
-                val = (val << 1) | bit as u32;
-                *pos += 1;
-            }
-            val as u16
-        };
-
-        let mut dict: Vec<Vec<u8>> = Vec::with_capacity(4096);
-        let mut width = 9u8;
-        let mut decoded = Vec::with_capacity((HUD_WIDTH * HUD_HEIGHT * 3) as usize);
-        let mut old: Option<Vec<u8>> = None;
-
-        loop {
-            let code = read_code(&mut bit_pos, width);
-            if code == 257 {
-                break;
-            }
-            if code == 256 {
-                dict.clear();
-                for b in 0u8..=255 {
-                    dict.push(vec![b]);
-                }
-                dict.push(Vec::new()); // 256
-                dict.push(Vec::new()); // 257
-                width = 9;
-                old = None;
-                continue;
-            }
-
-            let entry = if (code as usize) < dict.len() {
-                dict[code as usize].clone()
-            } else {
-                let mut e = old.as_ref().expect("prev code").clone();
-                e.push(e[0]);
-                e
-            };
-            decoded.extend_from_slice(&entry);
-
-            if let Some(prev) = &old {
-                let mut new_seq = prev.clone();
-                new_seq.push(entry[0]);
-                dict.push(new_seq);
-                if dict.len() == 511 {
-                    width = 10;
-                } else if dict.len() == 1023 {
-                    width = 11;
-                } else if dict.len() == 2047 {
-                    width = 12;
-                }
-            }
-            old = Some(entry);
-        }
-
-        assert_eq!(decoded.len(), (HUD_WIDTH * HUD_HEIGHT * 3) as usize);
-        for (i, px) in rgba.chunks_exact(4).enumerate() {
-            assert_eq!(decoded[i * 3], px[0]);
-            assert_eq!(decoded[i * 3 + 1], px[1]);
-            assert_eq!(decoded[i * 3 + 2], px[2]);
-        }
-    }
-
-    #[test]
-    fn scratch_lzw_reuse_and_generation_wrap_match_exact() {
-        let mut renderer = HudRenderer::new();
-        let state = HudState::default();
-        let assets = CachedAppRenderAssets {
-            display_title: "ZBrush".to_string(),
-            app_icon: None,
-            buttons: HashMap::new(),
-        };
-        let rgba1 = renderer.render_frame(
-            "g1",
-            &state,
-            &assets,
-            &ThemeConfig::default(),
-            true,
-        );
+        let rgba1 = renderer.render_frame("g1", &state, &assets, &ThemeConfig::default(), true);
         let rgba2 = renderer.render_frame(
             "g2",
             &state,
@@ -1551,13 +1330,12 @@ mod tests {
         );
 
         let mut scratch = TiffEncoderScratch::new();
-        scratch.gen_id = u16::MAX - 1;
         let mut buf = Vec::new();
         for frame in [&rgba1, &rgba2, &rgba1, &rgba2] {
-            encode_tiff_24bpp_into(frame, HUD_WIDTH, HUD_HEIGHT, true, &mut scratch, &mut buf);
-            let fresh = encode_tiff_24bpp(frame, HUD_WIDTH, HUD_HEIGHT, true);
+            encode_tiff_24bpp_into(frame, HUD_WIDTH, HUD_HEIGHT, &mut scratch, &mut buf);
+            let fresh = encode_uncompressed_tiff_24bpp(frame, HUD_WIDTH, HUD_HEIGHT);
             assert_eq!(buf, fresh);
+            assert_eq!(buf.len(), 288_180);
         }
-        assert_ne!(scratch.gen_id, 0);
     }
 }

@@ -380,8 +380,6 @@ impl SmeOrbitalApp {
                     self.pending_daemon_reload = None;
                     self.worker
                         .send(WorkerCommand::UpdateTheme(self.state.theme.clone()));
-                    self.worker
-                        .send(WorkerCommand::SetCompression(self.state.compress_tiff));
                 }
                 IpcCommand::QuitApp => {
                     self.close_editor(ctx, false);
@@ -677,15 +675,10 @@ impl SmeOrbitalApp {
                         };
                         ui.label(RichText::new(msg).small().color(col));
                     } else if snap.last_tiff_bytes > 0 {
-                        let mode = if self.state.compress_tiff {
-                            "LZW"
-                        } else {
-                            "24-bpp raw"
-                        };
                         let kb = snap.last_tiff_bytes as f32 / 1024.0;
                         ui.label(
                             RichText::new(format!(
-                                "Output: sp3.lcdcfg.tiff ({kb:.1} KB, {mode})"
+                                "Output: sp3.lcdcfg.tiff ({kb:.1} KB, 24-bpp raw)"
                             ))
                             .small()
                             .color(tokens::INK_MUTED),
@@ -1364,38 +1357,6 @@ impl SmeOrbitalApp {
         }
         if remove_task {
             self.handle_remove_logon_task();
-        }
-
-        ui.add_space(tokens::SPACE_SM);
-
-        // 4. TIFF Payload Compression
-        let mut comp_toggled = false;
-        let mut comp_val = self.state.compress_tiff;
-        setting_card(
-            ui,
-            "Compress TIFF output (LZW)",
-            "Cuts sp3.lcdcfg.tiff from 288 KB to ~15-40 KB per frame. Disable if your hardware stops updating.",
-            None,
-            |ui| {
-                if pill_toggle_only(ui, &mut comp_val) {
-                    comp_toggled = true;
-                }
-            },
-        );
-        if comp_toggled {
-            self.state.compress_tiff = comp_val;
-            self.worker.send(WorkerCommand::SetCompression(comp_val));
-            let _ = theme::save_state(&self.state);
-            self.pending_daemon_reload = None;
-            crate::signal_daemon_reload();
-            self.status_message = Some((
-                if comp_val {
-                    "Enabled LZW TIFF compression (5).".to_string()
-                } else {
-                    "Switched back to uncompressed 24-bpp TIFF.".to_string()
-                },
-                false,
-            ));
         }
 
         ui.add_space(tokens::SPACE_MD);

@@ -19,7 +19,6 @@ use crate::theme::ThemeConfig;
 
 pub enum WorkerCommand {
     UpdateTheme(ThemeConfig),
-    SetCompression(bool),
     SetSimulatedPress(Option<String>),
     SetPaused(bool),
     ForceRefresh,
@@ -96,11 +95,7 @@ pub struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    pub fn start(
-        initial_theme: ThemeConfig,
-        initial_compress_tiff: bool,
-        write_hardware_tiff: bool,
-    ) -> Self {
+    pub fn start(initial_theme: ThemeConfig, write_hardware_tiff: bool) -> Self {
         let (tx, rx) = mpsc::channel::<WorkerCommand>();
         let wake = Arc::new(WakeSignal::default());
         let repaint_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
@@ -117,7 +112,6 @@ impl WorkerHandle {
             .spawn(move || {
                 run_worker_loop(
                     initial_theme,
-                    initial_compress_tiff,
                     write_hardware_tiff,
                     rx,
                     w_wake,
@@ -179,10 +173,8 @@ struct CachedRawProfile {
     buttons: HashMap<String, crate::com_profile::ComButtonData>,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_worker_loop(
     initial_theme: ThemeConfig,
-    initial_compress_tiff: bool,
     write_hardware_tiff: bool,
     rx: mpsc::Receiver<WorkerCommand>,
     wake: Arc<WakeSignal>,
@@ -233,7 +225,6 @@ fn run_worker_loop(
     let mut tiff_scratch = write_hardware_tiff.then(TiffEncoderScratch::new);
     let mut tiff_bytes = Vec::new();
     let mut theme = initial_theme;
-    let mut compress_tiff = initial_compress_tiff;
     let mut theme_gen: u64 = 1;
     let mut sim_press: Option<String> = None;
     let mut paused = false;
@@ -262,13 +253,6 @@ fn run_worker_loop(
                         theme_changed = true;
                         renderer.invalidate_base();
                         render_cache.clear();
-                    }
-                }
-                WorkerCommand::SetCompression(c) => {
-                    if compress_tiff != c {
-                        compress_tiff = c;
-                        last_written_meta = None;
-                        pending_theme_hw_at = Some(Instant::now());
                     }
                 }
                 WorkerCommand::SetSimulatedPress(p) => {
@@ -420,11 +404,7 @@ fn run_worker_loop(
 
         let assets = render_cache.get(&assets_key).expect("render assets");
         let hw_base_key = format!("{}|{theme_gen}", state.base_key(&raw_profile.key));
-        let hw_state_key = format!(
-            "{}|{theme_gen}|c={}",
-            state.state_key(&raw_profile.key),
-            compress_tiff as u8
-        );
+        let hw_state_key = format!("{}|{theme_gen}", state.state_key(&raw_profile.key));
         let preview_key = format!("{hw_state_key}|sim={}", sim_press.as_deref().unwrap_or(""));
 
         if theme_changed && write_hardware_tiff {
@@ -469,14 +449,7 @@ fn run_worker_loop(
                 force_refresh || theme_changed,
             );
             if let Some(scratch) = tiff_scratch.as_mut() {
-                encode_tiff_24bpp_into(
-                    &rgba,
-                    HUD_WIDTH,
-                    HUD_HEIGHT,
-                    compress_tiff,
-                    scratch,
-                    &mut tiff_bytes,
-                );
+                encode_tiff_24bpp_into(&rgba, HUD_WIDTH, HUD_HEIGHT, scratch, &mut tiff_bytes);
             }
             last_tiff_bytes = tiff_bytes.len();
 

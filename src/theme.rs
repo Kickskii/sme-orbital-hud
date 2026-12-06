@@ -372,7 +372,6 @@ pub struct AppState {
     pub active_custom_name: Option<String>,
     pub startup_enabled: bool,
     pub first_run_completed: bool,
-    pub compress_tiff: bool,
     pub theme: ThemeConfig,
 }
 
@@ -383,7 +382,6 @@ impl Default for AppState {
             active_custom_name: None,
             startup_enabled: false,
             first_run_completed: false,
-            compress_tiff: true,
             theme: ThemeConfig::from_preset(PresetId::Studio),
         }
     }
@@ -680,16 +678,5 @@ mod tests {
         assert_eq!(preset, PresetId::Custom);
         assert_eq!(theme.accent, RgbaColor::rgb(0x00, 0xAA, 0xBB));
         assert_eq!(theme.canvas, RgbaColor::rgb(0x10, 0x10, 0x11));
-    }
-
-    #[test]
-    fn missing_compress_tiff_defaults_true_and_false_overrides() {
-        let legacy_toml = "active_preset = \"studio\"\n";
-        let st_default: AppState = toml::from_str(legacy_toml).expect("parse legacy");
-        assert!(st_default.compress_tiff);
-
-        let disabled_toml = "active_preset = \"studio\"\ncompress_tiff = false\n";
-        let st_off: AppState = toml::from_str(disabled_toml).expect("parse disabled");
-        assert!(!st_off.compress_tiff);
     }
 }

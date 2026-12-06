@@ -255,7 +255,7 @@ fn run_tray_daemon(mut state: AppState, cli_updated_theme: bool) {
     }
 
     let _ = run_first_launch_setup(&mut state);
-    let mut worker = WorkerHandle::start(state.theme.clone(), state.compress_tiff, true);
+    let mut worker = WorkerHandle::start(state.theme.clone(), true);
     let mut tray = match TrayController::new(state.active_preset, state.theme.tray_accent) {
         Ok(t) => Some(t),
         Err(e) => {
@@ -404,7 +404,6 @@ fn run_tray_daemon(mut state: AppState, cli_updated_theme: bool) {
                 let reloaded = theme::load_or_init_state();
                 state = reloaded;
                 worker.send(WorkerCommand::UpdateTheme(state.theme.clone()));
-                worker.send(WorkerCommand::SetCompression(state.compress_tiff));
                 if let Some(t) = &mut tray {
                     t.sync_theme(state.active_preset, state.theme.tray_accent);
                 }
@@ -460,7 +459,7 @@ fn run_editor_window_with_notice(state: AppState, first_run_notice: Option<Strin
         return;
     }
 
-    let worker = WorkerHandle::start(state.theme.clone(), state.compress_tiff, false);
+    let worker = WorkerHandle::start(state.theme.clone(), false);
     let shared_ctx: Arc<Mutex<Option<egui::Context>>> = Arc::new(Mutex::new(None));
     let (ipc_tx, ipc_rx) = mpsc::channel::<IpcCommand>();
 

@@ -47,7 +47,7 @@ If COM omits an application icon, `dxcore::extract_exe_icon_rgba` falls back to 
 
 `worker.rs` caches decoded profile payloads (`raw_cache`) and theme-tinted glyph bitmaps (`render_cache`), loading only the six HUD font files explicitly into `cosmic-text::FontSystem::new_with_fonts` instead of scanning the system font directory. The static CPU `tiny-skia` base pixmap (`canvas`, `header`, matrix rules/brackets, idle keys) is regenerated only when theme settings or active assignments change; during key presses, only pressed key rectangles are composited atop a clone of `base_pixmap`. Rapid UI slider drags are coalesced (`50 ms`) for disk/USB output, self-write `notify` events are filtered within `250 ms`, and `is_tiff_ours` verifies metadata (`len` and `modified()`) without periodic full-file reads.
 
-`encode_tiff_24bpp` writes an exact `Format24bppRgb` Baseline TIFF (`180`-byte IFD + either `288,000`-byte uncompressed payload or optional MSB-first LZW Compression `5` reducing frames to ~24 KB), retrying briefly on sharing violations while `3DxService.exe` reads `sp3.lcdcfg.tiff`.
+`encode_tiff_24bpp_into` reuses `TiffEncoderScratch` (`rgb` + output `Vec<u8>`) to write an exact `Format24bppRgb` Baseline TIFF (`180`-byte IFD + `288,000`-byte uncompressed `Compression = 1` payload) with zero per-frame heap allocations, retrying briefly on sharing violations while `3DxService.exe` / `HIDDev.dll` reads `sp3.lcdcfg.tiff` (`HIDDev.dll` expects uncompressed TIFF strips on disk and compresses USB Bulk OUT packets itself via `LCD_Send_Header_comp`).
 
 > **Privilege note on `uiAccess="true"`**
 >
