@@ -38,21 +38,32 @@ Rendered at native `640×150` from local 3Dconnexion profiles on the default **S
 
 Switch themes live from the desktop workbench, the Windows tray menu, or `--preset`.
 
-**Studio Pro** (`studio`, default) — Seamless `#131417` canvas with an inset header rule, matte `#1C1D21` keycaps, minimal `R P D` axis flags, and porcelain-ivory (`#E9E7E1`) press inversion.
-
-<img src="docs/screenshots/zbrush-pressed.png" width="640" alt="Studio Pro theme">
-
-**Tactile Instrument** (`instrument`) — Matte carbon (`#101011`), `Consolas` title, subtle `01`–`12` key indices, center bank rule, and vermilion (`#E8522E`) active fill.
-
-<img src="docs/screenshots/preset-instrument.png" width="640" alt="Tactile Instrument theme">
-
-**Avionics HUD** (`avionics`) — Obsidian navy (`#090D13`), condensed `Bahnschrift` title, 45° chamfered keycaps, corner brackets, `R P D` axis flags, and aviation amber (`#E6A22E`) press fill.
-
-<img src="docs/screenshots/preset-avionics.png" width="640" alt="Avionics HUD theme">
-
-**Monolith OLED** (`monolith`) — Near-black `#070709` canvas using `hairline_matrix` mode: zero idle card frames, `1px` internal crosshair rules, `R P D` letter flags, and `#E8EAEF` inverted press fill.
-
-<img src="docs/screenshots/preset-monolith.png" width="640" alt="Monolith OLED theme">
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Studio Pro</strong> (<code>studio</code>, default)<br>
+      Seamless <code>#131417</code> canvas, matte <code>#1C1D21</code> keycaps, <code>R P D</code> axis flags, porcelain <code>#E9E7E1</code> press inversion.<br><br>
+      <img src="docs/screenshots/zbrush-pressed.png" alt="Studio Pro theme">
+    </td>
+    <td width="50%" valign="top">
+      <strong>Tactile Instrument</strong> (<code>instrument</code>)<br>
+      Matte carbon <code>#101011</code>, <code>Consolas</code> title, subtle <code>01</code>–<code>12</code> indices, vermilion <code>#E8522E</code> active fill.<br><br>
+      <img src="docs/screenshots/preset-instrument.png" alt="Tactile Instrument theme">
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Avionics HUD</strong> (<code>avionics</code>)<br>
+      Obsidian <code>#090D13</code>, <code>Bahnschrift</code> title, 45° chamfered caps, corner brackets, amber <code>#E6A22E</code> press fill.<br><br>
+      <img src="docs/screenshots/preset-avionics.png" alt="Avionics HUD theme">
+    </td>
+    <td width="50%" valign="top">
+      <strong>Monolith OLED</strong> (<code>monolith</code>)<br>
+      <code>#070709</code> ground, <code>hairline_matrix</code> grid (zero idle card borders), <code>R P D</code> flags, <code>#E8EAEF</code> press fill.<br><br>
+      <img src="docs/screenshots/preset-monolith.png" alt="Monolith OLED theme">
+    </td>
+  </tr>
+</table>
 
 ## Build and launch
 
