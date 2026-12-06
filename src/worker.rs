@@ -13,7 +13,7 @@ use crate::dxcore;
 use crate::lcdcfg::{self, HudState};
 use crate::renderer::{
     ALL_KEYS, CachedAppRenderAssets, CachedButtonRender, HUD_HEIGHT, HUD_WIDTH, HudRenderer,
-    encode_tiff_24bpp, format_app_title, recolor_icon,
+    TiffEncoderScratch, encode_tiff_24bpp_into, format_app_title, recolor_icon,
 };
 use crate::theme::ThemeConfig;
 
@@ -230,6 +230,8 @@ fn run_worker_loop(
 
     let mut com = ProfileComClient::new();
     let mut renderer = HudRenderer::new();
+    let mut tiff_scratch = write_hardware_tiff.then(TiffEncoderScratch::new);
+    let mut tiff_bytes = Vec::new();
     let mut theme = initial_theme;
     let mut compress_tiff = initial_compress_tiff;
     let mut theme_gen: u64 = 1;
@@ -466,7 +468,16 @@ fn run_worker_loop(
                 &theme,
                 force_refresh || theme_changed,
             );
-            let tiff_bytes = encode_tiff_24bpp(&rgba, HUD_WIDTH, HUD_HEIGHT, compress_tiff);
+            if let Some(scratch) = tiff_scratch.as_mut() {
+                encode_tiff_24bpp_into(
+                    &rgba,
+                    HUD_WIDTH,
+                    HUD_HEIGHT,
+                    compress_tiff,
+                    scratch,
+                    &mut tiff_bytes,
+                );
+            }
             last_tiff_bytes = tiff_bytes.len();
 
             if let Ok(mut g) = last_self_write.lock() {

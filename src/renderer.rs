@@ -935,20 +935,71 @@ pub fn format_app_title(raw: &str) -> String {
     s
 }
 
+/// Reusable scratch buffers for allocation-free 24-bpp Baseline & LZW TIFF encoding.
+pub struct TiffEncoderScratch {
+    rgb: Vec<u8>,
+    slots_kv: Vec<u32>,
+    slots_gen: Vec<u16>,
+    gen_id: u16,
+    lzw_out: Vec<u8>,
+}
+
+impl TiffEncoderScratch {
+    const HASH_CAP: usize = 8192;
+    const HASH_MASK: usize = Self::HASH_CAP - 1;
+
+    pub fn new() -> Self {
+        Self {
+            rgb: Vec::new(),
+            slots_kv: vec![0; Self::HASH_CAP],
+            slots_gen: vec![0; Self::HASH_CAP],
+            gen_id: 1,
+            lzw_out: Vec::new(),
+        }
+    }
+}
+
+impl Default for TiffEncoderScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Encodes straight RGBA bytes (`width * height * 4`) into a 24-bpp Baseline TIFF
+/// (`Format24bppRgb`, Compression=None(1) or LZW(5), 96 DPI), reusing scratch allocations.
+pub fn encode_tiff_24bpp_into(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    lzw: bool,
+    scratch: &mut TiffEncoderScratch,
+    out: &mut Vec<u8>,
+) {
+    let rgb_len = (width * height * 3) as usize;
+    scratch.rgb.clear();
+    if scratch.rgb.capacity() < rgb_len {
+        scratch.rgb.reserve(rgb_len - scratch.rgb.capacity());
+    }
+    for px in rgba.chunks_exact(4) {
+        scratch.rgb.push(px[0]);
+        scratch.rgb.push(px[1]);
+        scratch.rgb.push(px[2]);
+    }
+    if !lzw {
+        write_baseline_tiff_24bpp_into(width, height, 1, &scratch.rgb, out);
+        return;
+    }
+    lzw_encode_tiff_into(scratch);
+    write_baseline_tiff_24bpp_into(width, height, 5, &scratch.lzw_out, out);
+}
+
 /// Encodes straight RGBA bytes (`width * height * 4`) into a 24-bpp Baseline TIFF
 /// (`Format24bppRgb`, Compression=None(1) or LZW(5), 96 DPI).
 pub fn encode_tiff_24bpp(rgba: &[u8], width: u32, height: u32, lzw: bool) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity((width * height * 3) as usize);
-    for px in rgba.chunks_exact(4) {
-        rgb.push(px[0]);
-        rgb.push(px[1]);
-        rgb.push(px[2]);
-    }
-    if !lzw {
-        return write_baseline_tiff_24bpp(width, height, 1, &rgb);
-    }
-    let compressed = lzw_encode_tiff(&rgb);
-    write_baseline_tiff_24bpp(width, height, 5, &compressed)
+    let mut scratch = TiffEncoderScratch::new();
+    let mut out = Vec::new();
+    encode_tiff_24bpp_into(rgba, width, height, lzw, &mut scratch, &mut out);
+    out
 }
 
 /// Encodes straight RGBA bytes (`width * height * 4`) into an uncompressed 24-bpp Baseline TIFF
@@ -958,12 +1009,13 @@ pub fn encode_uncompressed_tiff_24bpp(rgba: &[u8], width: u32, height: u32) -> V
     encode_tiff_24bpp(rgba, width, height, false)
 }
 
-fn write_baseline_tiff_24bpp(
+fn write_baseline_tiff_24bpp_into(
     width: u32,
     height: u32,
     compression: u32,
     strip_bytes: &[u8],
-) -> Vec<u8> {
+    out: &mut Vec<u8>,
+) {
     let strip_byte_count = strip_bytes.len() as u32;
     const NUM_TAGS: u16 = 12;
     let ifd_offset: u32 = 8;
@@ -975,7 +1027,11 @@ fn write_baseline_tiff_24bpp(
     let yres_offset = extras_offset + 14;
     let pixel_offset = extras_offset + 22;
 
-    let mut out = Vec::with_capacity(pixel_offset as usize + strip_bytes.len());
+    out.clear();
+    let needed = pixel_offset as usize + strip_bytes.len();
+    if out.capacity() < needed {
+        out.reserve(needed - out.capacity());
+    }
 
     // TIFF Header (Little-Endian)
     out.extend_from_slice(b"II");
@@ -984,18 +1040,18 @@ fn write_baseline_tiff_24bpp(
 
     // IFD0
     out.extend_from_slice(&NUM_TAGS.to_le_bytes());
-    push_ifd_short(&mut out, 256, 1, width); // ImageWidth
-    push_ifd_short(&mut out, 257, 1, height); // ImageLength
-    push_ifd_entry(&mut out, 258, 3, 3, bps_offset); // BitsPerSample (8,8,8)
-    push_ifd_entry(&mut out, 259, 3, 1, compression); // Compression = None(1) | LZW(5)
-    push_ifd_entry(&mut out, 262, 3, 1, 2); // PhotometricInterpretation = RGB
-    push_ifd_entry(&mut out, 273, 4, 1, pixel_offset); // StripOffsets
-    push_ifd_entry(&mut out, 277, 3, 1, 3); // SamplesPerPixel = 3
-    push_ifd_entry(&mut out, 278, 4, 1, height); // RowsPerStrip
-    push_ifd_entry(&mut out, 279, 4, 1, strip_byte_count); // StripByteCounts
-    push_ifd_entry(&mut out, 282, 5, 1, xres_offset); // XResolution
-    push_ifd_entry(&mut out, 283, 5, 1, yres_offset); // YResolution
-    push_ifd_entry(&mut out, 296, 3, 1, 2); // ResolutionUnit = Inch
+    push_ifd_short(out, 256, 1, width); // ImageWidth
+    push_ifd_short(out, 257, 1, height); // ImageLength
+    push_ifd_entry(out, 258, 3, 3, bps_offset); // BitsPerSample (8,8,8)
+    push_ifd_entry(out, 259, 3, 1, compression); // Compression = None(1) | LZW(5)
+    push_ifd_entry(out, 262, 3, 1, 2); // PhotometricInterpretation = RGB
+    push_ifd_entry(out, 273, 4, 1, pixel_offset); // StripOffsets
+    push_ifd_entry(out, 277, 3, 1, 3); // SamplesPerPixel = 3
+    push_ifd_entry(out, 278, 4, 1, height); // RowsPerStrip
+    push_ifd_entry(out, 279, 4, 1, strip_byte_count); // StripByteCounts
+    push_ifd_entry(out, 282, 5, 1, xres_offset); // XResolution
+    push_ifd_entry(out, 283, 5, 1, yres_offset); // YResolution
+    push_ifd_entry(out, 296, 3, 1, 2); // ResolutionUnit = Inch
     out.extend_from_slice(&0u32.to_le_bytes()); // Next IFD = 0
 
     // Extras
@@ -1008,17 +1064,39 @@ fn write_baseline_tiff_24bpp(
     out.extend_from_slice(&1u32.to_le_bytes());
 
     out.extend_from_slice(strip_bytes);
-    out
 }
 
-/// TIFF 6.0 MSB-first LZW encoder (9..12-bit variable width with EarlyChange=1).
-fn lzw_encode_tiff(data: &[u8]) -> Vec<u8> {
+fn bump_lzw_gen(gen_id: &mut u16, slots_gen: &mut [u16]) {
+    *gen_id = gen_id.wrapping_add(1);
+    if *gen_id == 0 {
+        slots_gen.fill(0);
+        *gen_id = 1;
+    }
+}
+
+/// TIFF 6.0 MSB-first LZW encoder (9..12-bit variable width with EarlyChange=1)
+/// using a 48 KiB L1/L2-friendly hash table with O(1) generation-stamped resets.
+fn lzw_encode_tiff_into(scratch: &mut TiffEncoderScratch) {
     const CLEAR: u16 = 256;
     const EOI: u16 = 257;
     const FIRST_FREE: u16 = 258;
     const MAX_CODE: u16 = 4094;
 
-    let mut out = Vec::with_capacity(data.len() / 4);
+    let TiffEncoderScratch {
+        rgb,
+        slots_kv,
+        slots_gen,
+        gen_id,
+        lzw_out,
+    } = scratch;
+
+    lzw_out.clear();
+    let est = rgb.len() / 4;
+    if lzw_out.capacity() < est {
+        lzw_out.reserve(est - lzw_out.capacity());
+    }
+    bump_lzw_gen(gen_id, slots_gen);
+
     let mut bit_buf: u32 = 0;
     let mut bit_count: u8 = 0;
 
@@ -1032,30 +1110,42 @@ fn lzw_encode_tiff(data: &[u8]) -> Vec<u8> {
         }
     };
 
-    // Flat dictionary: children[parent * 256 + byte] -> code (0 = empty)
-    let mut table = vec![0u16; 4096 * 256];
     let mut next_code = FIRST_FREE;
     let mut code_width: u8 = 9;
 
-    write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, &mut out);
+    write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, lzw_out);
 
-    if data.is_empty() {
-        write_code(EOI, code_width, &mut bit_buf, &mut bit_count, &mut out);
+    if rgb.is_empty() {
+        write_code(EOI, code_width, &mut bit_buf, &mut bit_count, lzw_out);
         if bit_count > 0 {
-            out.push((bit_buf << (8 - bit_count)) as u8);
+            lzw_out.push((bit_buf << (8 - bit_count)) as u8);
         }
-        return out;
+        return;
     }
 
-    let mut prefix = data[0] as u16;
-    for &b in &data[1..] {
-        let key = (prefix as usize) * 256 + (b as usize);
-        let entry = table[key];
-        if entry != 0 {
-            prefix = entry;
+    let mut prefix = rgb[0] as u16;
+    for &b in &rgb[1..] {
+        let key = ((prefix as u32) << 8) | (b as u32);
+        let mut slot = ((key.wrapping_mul(0x9E37_79B1)) >> 19) as usize & TiffEncoderScratch::HASH_MASK;
+        let mut matched: Option<u16> = None;
+        loop {
+            if slots_gen[slot] != *gen_id {
+                slots_gen[slot] = *gen_id;
+                slots_kv[slot] = (key << 12) | (next_code as u32);
+                break;
+            }
+            let kv = slots_kv[slot];
+            if (kv >> 12) == key {
+                matched = Some((kv & 0x0FFF) as u16);
+                break;
+            }
+            slot = (slot + 1) & TiffEncoderScratch::HASH_MASK;
+        }
+
+        if let Some(code) = matched {
+            prefix = code;
         } else {
-            write_code(prefix, code_width, &mut bit_buf, &mut bit_count, &mut out);
-            table[key] = next_code;
+            write_code(prefix, code_width, &mut bit_buf, &mut bit_count, lzw_out);
             next_code += 1;
 
             if next_code == 512 {
@@ -1065,8 +1155,8 @@ fn lzw_encode_tiff(data: &[u8]) -> Vec<u8> {
             } else if next_code == 2048 {
                 code_width = 12;
             } else if next_code >= MAX_CODE {
-                write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, &mut out);
-                table.fill(0);
+                write_code(CLEAR, code_width, &mut bit_buf, &mut bit_count, lzw_out);
+                bump_lzw_gen(gen_id, slots_gen);
                 next_code = FIRST_FREE;
                 code_width = 9;
             }
@@ -1074,12 +1164,11 @@ fn lzw_encode_tiff(data: &[u8]) -> Vec<u8> {
         }
     }
 
-    write_code(prefix, code_width, &mut bit_buf, &mut bit_count, &mut out);
-    write_code(EOI, code_width, &mut bit_buf, &mut bit_count, &mut out);
+    write_code(prefix, code_width, &mut bit_buf, &mut bit_count, lzw_out);
+    write_code(EOI, code_width, &mut bit_buf, &mut bit_count, lzw_out);
     if bit_count > 0 {
-        out.push((bit_buf << (8 - bit_count)) as u8);
+        lzw_out.push((bit_buf << (8 - bit_count)) as u8);
     }
-    out
 }
 
 fn push_ifd_short(out: &mut Vec<u8>, tag: u16, count: u32, value: u32) {
@@ -1435,5 +1524,40 @@ mod tests {
             assert_eq!(decoded[i * 3 + 1], px[1]);
             assert_eq!(decoded[i * 3 + 2], px[2]);
         }
+    }
+
+    #[test]
+    fn scratch_lzw_reuse_and_generation_wrap_match_exact() {
+        let mut renderer = HudRenderer::new();
+        let state = HudState::default();
+        let assets = CachedAppRenderAssets {
+            display_title: "ZBrush".to_string(),
+            app_icon: None,
+            buttons: HashMap::new(),
+        };
+        let rgba1 = renderer.render_frame(
+            "g1",
+            &state,
+            &assets,
+            &ThemeConfig::default(),
+            true,
+        );
+        let rgba2 = renderer.render_frame(
+            "g2",
+            &state,
+            &assets,
+            &ThemeConfig::from_preset(crate::theme::PresetId::Avionics),
+            true,
+        );
+
+        let mut scratch = TiffEncoderScratch::new();
+        scratch.gen_id = u16::MAX - 1;
+        let mut buf = Vec::new();
+        for frame in [&rgba1, &rgba2, &rgba1, &rgba2] {
+            encode_tiff_24bpp_into(frame, HUD_WIDTH, HUD_HEIGHT, true, &mut scratch, &mut buf);
+            let fresh = encode_tiff_24bpp(frame, HUD_WIDTH, HUD_HEIGHT, true);
+            assert_eq!(buf, fresh);
+        }
+        assert_ne!(scratch.gen_id, 0);
     }
 }
