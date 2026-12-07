@@ -86,6 +86,7 @@ pub struct SmeOrbitalApp {
 
     core_dir: Option<PathBuf>,
     stock_lcd_running: bool,
+    stock_lcd_disabled: bool,
     logon_task_installed: bool,
     last_sys_poll: Instant,
     pending_daemon_reload: Option<Instant>,
@@ -112,6 +113,7 @@ impl SmeOrbitalApp {
 
         let core_dir = dxcore::find_3dx_win_core();
         let stock_lcd_running = dxcore::is_process_running("3DxVirtualLCD.exe");
+        let stock_lcd_disabled = dxcore::is_stock_lcd_disabled(core_dir.as_deref());
         let logon_task_installed = dxcore::is_logon_task_installed();
 
         Self {
@@ -127,6 +129,7 @@ impl SmeOrbitalApp {
             active_tab: EditorTab::QuickTune,
             core_dir,
             stock_lcd_running,
+            stock_lcd_disabled,
             logon_task_installed,
             last_sys_poll: Instant::now(),
             pending_daemon_reload: None,
@@ -260,37 +263,37 @@ impl SmeOrbitalApp {
         match dxcore::restart_stock_lcd(self.core_dir.as_deref()) {
             Ok(()) => {
                 self.stock_lcd_running = true;
+                self.stock_lcd_disabled = dxcore::is_stock_lcd_disabled(self.core_dir.as_deref());
                 self.status_message = Some((
-                    "Stock 3DxVirtualLCD.exe restarted and startup disabled. Click 'Resume Dark HUD' anytime to switch back."
+                    "Stock 3DxVirtualLCD.exe restored and restarted. Click 'Resume Dark HUD' anytime to switch back."
                         .to_string(),
                     false,
                 ));
             }
             Err(e) => {
+                self.stock_lcd_disabled = dxcore::is_stock_lcd_disabled(self.core_dir.as_deref());
                 self.status_message = Some((e, true));
             }
         }
     }
 
-    fn handle_install_logon_task(&mut self) {
-        match dxcore::run_self_elevated("--elevated-install-logon-task") {
+    fn handle_disable_stock_lcd(&mut self) {
+        match dxcore::run_self_elevated("--elevated-disable-stock") {
             Ok(true) => {
-                self.logon_task_installed = dxcore::is_logon_task_installed();
                 self.stock_lcd_running = dxcore::is_process_running("3DxVirtualLCD.exe");
-                if !self.stock_lcd_running {
+                self.stock_lcd_disabled = dxcore::is_stock_lcd_disabled(self.core_dir.as_deref());
+                self.logon_task_installed = dxcore::is_logon_task_installed();
+                if self.stock_lcd_disabled && !self.stock_lcd_running {
                     self.first_run_notice = None;
                     self.worker.send(WorkerCommand::SetPaused(false));
                     crate::signal_daemon_resume();
-                }
-                if self.logon_task_installed {
                     self.status_message = Some((
-                        "Installed elevated logon task and stopped stock 3DxVirtualLCD.exe."
-                            .to_string(),
+                        "Stopped and renamed 3DxVirtualLCD.exe -> 3DxVirtualLCD.exe.bak.".to_string(),
                         false,
                     ));
                 } else {
                     self.status_message = Some((
-                        "UAC finished, but SMEOrbitalHudStopStockLCD task was not registered. Check hud.log."
+                        "UAC finished, but 3DxVirtualLCD.exe could not be renamed. Check hud.log."
                             .to_string(),
                         true,
                     ));
@@ -421,6 +424,7 @@ impl eframe::App for SmeOrbitalApp {
 
         if self.last_sys_poll.elapsed() >= Duration::from_secs(2) {
             self.stock_lcd_running = dxcore::is_process_running("3DxVirtualLCD.exe");
+            self.stock_lcd_disabled = dxcore::is_stock_lcd_disabled(self.core_dir.as_deref());
             self.logon_task_installed = dxcore::is_logon_task_installed();
             self.last_sys_poll = Instant::now();
         }
@@ -508,10 +512,12 @@ impl SmeOrbitalApp {
                             "Stock LCD",
                             if self.stock_lcd_running {
                                 "Running"
+                            } else if self.stock_lcd_disabled {
+                                "Disabled (.bak)"
                             } else {
-                                "Stopped"
+                                "Enabled (idle)"
                             },
-                            if self.stock_lcd_running {
+                            if self.stock_lcd_running || !self.stock_lcd_disabled {
                                 tokens::STATUS_WARN
                             } else {
                                 tokens::STATUS_OK
@@ -807,24 +813,61 @@ impl SmeOrbitalApp {
                             .color(tokens::INK_PRIMARY),
                         );
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if !self.logon_task_installed
-                                && ui
-                                    .button("Block on Boot (UAC)")
-                                    .on_hover_text(
-                                        "Stops stock LCD now and installs an elevated logon task so it stays off after reboots",
-                                    )
-                                    .clicked()
+                            if ui
+                                .button("Stop Only (UAC)")
+                                .on_hover_text("Stops stock 3DxVirtualLCD.exe for this session only")
+                                .clicked()
                             {
-                                self.handle_install_logon_task();
+                                self.handle_stop_stock_lcd();
                             }
-                            let stop_btn = egui::Button::new(
-                                RichText::new("Stop Now (UAC)").color(tokens::ACCENT_INK),
+                            let disable_btn = egui::Button::new(
+                                RichText::new("Disable & Rename (UAC)").color(tokens::ACCENT_INK),
                             )
                             .fill(tokens::ACCENT_FILL)
                             .stroke(Stroke::NONE)
                             .corner_radius(tokens::RADIUS_CONTROL);
-                            if ui.add(stop_btn).clicked() {
-                                self.handle_stop_stock_lcd();
+                            if ui
+                                .add(disable_btn)
+                                .on_hover_text(
+                                    "Stops 3DxVirtualLCD.exe and renames it to .bak so it never relaunches on reboot",
+                                )
+                                .clicked()
+                            {
+                                self.handle_disable_stock_lcd();
+                            }
+                        });
+                    });
+                });
+            ui.add_space(tokens::SPACE_SM);
+        } else if !self.stock_lcd_disabled && !snap.write_paused && self.core_dir.is_some() {
+            egui::Frame::new()
+                .fill(tokens::NOTICE_BG)
+                .stroke(Stroke::new(1.0, tokens::NOTICE_STROKE))
+                .corner_radius(tokens::RADIUS_FRAME)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(
+                                "3DxVirtualLCD.exe is not renamed (.bak) — 3DxService can relaunch it after reboots or driver updates.",
+                            )
+                            .color(tokens::INK_PRIMARY),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            let disable_btn = egui::Button::new(
+                                RichText::new("Disable on Disk (UAC)").color(tokens::ACCENT_INK),
+                            )
+                            .fill(tokens::ACCENT_FILL)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(tokens::RADIUS_CONTROL);
+                            if ui
+                                .add(disable_btn)
+                                .on_hover_text(
+                                    "Renames 3DxVirtualLCD.exe to 3DxVirtualLCD.exe.bak (Admin UAC)",
+                                )
+                                .clicked()
+                            {
+                                self.handle_disable_stock_lcd();
                             }
                         });
                     });
@@ -839,8 +882,8 @@ impl SmeOrbitalApp {
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(notice).color(tokens::INK_PRIMARY));
-                        if ui.button("Stop Stock LCD Now (UAC)").clicked() {
-                            self.handle_stop_stock_lcd();
+                        if ui.button("Disable Stock LCD (UAC)").clicked() {
+                            self.handle_disable_stock_lcd();
                         }
                     });
                 });
@@ -862,11 +905,14 @@ impl SmeOrbitalApp {
                             .color(tokens::INK_PRIMARY),
                         );
                         if ui.button("Resume Dark HUD").clicked() {
-                            self.handle_stop_stock_lcd();
-                            self.worker.send(WorkerCommand::SetPaused(false));
-                            crate::signal_daemon_resume();
-                            self.status_message =
-                                Some(("Resumed SME Orbital HUD rendering.".to_string(), false));
+                            if !self.stock_lcd_disabled || self.stock_lcd_running {
+                                self.handle_disable_stock_lcd();
+                            } else {
+                                self.worker.send(WorkerCommand::SetPaused(false));
+                                crate::signal_daemon_resume();
+                                self.status_message =
+                                    Some(("Resumed SME Orbital HUD rendering.".to_string(), false));
+                            }
                         }
                     });
                 });
@@ -1257,34 +1303,36 @@ impl SmeOrbitalApp {
         // 1. Stock LCD Process Control
         let (stock_badge, stock_col) = if self.stock_lcd_running {
             ("Running", tokens::STATUS_WARN)
+        } else if self.stock_lcd_disabled {
+            ("Disabled (.bak)", tokens::STATUS_OK)
         } else {
-            ("Stopped", tokens::STATUS_OK)
+            ("Enabled (not renamed)", tokens::STATUS_WARN)
         };
-        let mut stop_stock = false;
+        let mut disable_stock = false;
         let mut restart_stock = false;
         setting_card(
             ui,
             "Stock 3DxVirtualLCD.exe",
-            "3Dconnexion's stock renderer writes white frames on window switches unless stopped.",
+            "Renaming 3DxVirtualLCD.exe to .bak stops 3DxService from relaunching it on reboot or app focus.",
             Some((stock_badge, stock_col)),
             |ui| {
-                if self.stock_lcd_running {
+                if !self.stock_lcd_disabled || self.stock_lcd_running {
                     let btn = egui::Button::new(
-                        RichText::new("Stop Stock LCD (UAC)").color(tokens::ACCENT_INK),
+                        RichText::new("Disable Stock LCD (UAC)").color(tokens::ACCENT_INK),
                     )
                     .fill(tokens::ACCENT_FILL)
                     .stroke(Stroke::NONE)
                     .corner_radius(tokens::RADIUS_CONTROL);
                     if ui.add(btn).clicked() {
-                        stop_stock = true;
+                        disable_stock = true;
                     }
-                } else if ui.button("Restart Stock LCD").clicked() {
+                } else if ui.button("Restore Stock LCD (UAC)").clicked() {
                     restart_stock = true;
                 }
             },
         );
-        if stop_stock {
-            self.handle_stop_stock_lcd();
+        if disable_stock {
+            self.handle_disable_stock_lcd();
         }
         if restart_stock {
             self.handle_restore_stock_lcd();
@@ -1327,36 +1375,23 @@ impl SmeOrbitalApp {
             }
         }
 
-        ui.add_space(tokens::SPACE_SM);
-
-        // 3. Elevated Logon Blocker Task
-        let (task_badge, task_col) = if self.logon_task_installed {
-            ("Installed", tokens::STATUS_OK)
-        } else {
-            ("Not installed", tokens::INK_MUTED)
-        };
-        let mut install_task = false;
-        let mut remove_task = false;
-        setting_card(
-            ui,
-            "Zero-flash boot blocker task",
-            "Stops uiAccess stock 3DxVirtualLCD.exe 6s after login without prompting UAC on boot.",
-            Some((task_badge, task_col)),
-            |ui| {
-                if self.logon_task_installed {
+        if self.logon_task_installed {
+            ui.add_space(tokens::SPACE_SM);
+            let mut remove_task = false;
+            setting_card(
+                ui,
+                "Legacy boot blocker task",
+                "Obsolete logon task SmeOrbitalHudStockBlocker (auto-removed when disabling on disk).",
+                Some(("Installed", tokens::INK_MUTED)),
+                |ui| {
                     if ui.button("Remove Task (UAC)").clicked() {
                         remove_task = true;
                     }
-                } else if ui.button("Install Task (UAC)").clicked() {
-                    install_task = true;
-                }
-            },
-        );
-        if install_task {
-            self.handle_install_logon_task();
-        }
-        if remove_task {
-            self.handle_remove_logon_task();
+                },
+            );
+            if remove_task {
+                self.handle_remove_logon_task();
+            }
         }
 
         ui.add_space(tokens::SPACE_MD);

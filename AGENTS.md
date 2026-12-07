@@ -69,7 +69,7 @@ These constraints were verified empirically against local 3Dconnexion drivers an
    - `schtasks /Create /XML` rejects UTF-8 declarations with `(1,40)::ERROR: unable to switch the encoding`. [dxcore.rs](src/dxcore.rs) (`build_logon_task_xml_utf16le`) emits `encoding="UTF-16"` prefixed with `0xFF 0xFE` BOM to register task `SmeOrbitalHudStockBlocker`.
 
 7. **`3DxVirtualLCD.exe` carries `uiAccess="true"`.**
-   - Unprivileged callers get `ERROR_ACCESS_DENIED` when terminating it and cannot launch `uiAccess` binaries via `CreateProcessW`. Stopping uses `ShellExecuteExW("runas")`; restarting stock LCD uses `ShellExecuteExW("open")`.
+   - Unprivileged callers get `ERROR_ACCESS_DENIED` when terminating it and cannot launch `uiAccess` binaries via `CreateProcessW`. Stopping/disabling uses `ShellExecuteExW("runas")` (`--elevated-disable-stock` stops the process, removes any legacy `SmeOrbitalHudStockBlocker` task, and renames `3DxVirtualLCD.exe` → `3DxVirtualLCD.exe.bak`); restoring uses `ShellExecuteExW("runas")` (`--elevated-restore-stock` renames `.bak` → `.exe`) followed by `ShellExecuteExW("open")`.
 
 ---
 

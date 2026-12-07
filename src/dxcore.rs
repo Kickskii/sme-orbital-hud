@@ -128,6 +128,19 @@ pub fn stock_lcd_exe_path(core_dir: Option<&Path>) -> Option<PathBuf> {
     exe.exists().then_some(exe)
 }
 
+pub fn stock_lcd_bak_path(core_dir: Option<&Path>) -> Option<PathBuf> {
+    let dir = core_dir?;
+    let bak = dir.join("3DxVirtualLCD.exe.bak");
+    bak.exists().then_some(bak)
+}
+
+pub fn is_stock_lcd_disabled(core_dir: Option<&Path>) -> bool {
+    let Some(dir) = core_dir else {
+        return false;
+    };
+    !dir.join("3DxVirtualLCD.exe").exists()
+}
+
 pub fn is_process_running(exe_name: &str) -> bool {
     find_pids_by_name(exe_name).is_ok_and(|pids| !pids.is_empty())
 }
@@ -188,7 +201,72 @@ pub fn stop_process_by_name(exe_name: &str) -> StopResult {
     }
 }
 
+pub fn disable_stock_lcd_elevated_body() -> Result<(), String> {
+    let _ = stop_process_by_name("3DxVirtualLCD.exe");
+    let _ = remove_elevated_logon_task();
+
+    let Some(dir) = find_3dx_win_core() else {
+        return Err("Could not locate 3DxWinCore directory".to_string());
+    };
+    let exe = dir.join("3DxVirtualLCD.exe");
+    if !exe.exists() {
+        return Ok(());
+    }
+    let bak = dir.join("3DxVirtualLCD.exe.bak");
+    if bak.exists() {
+        let _ = fs::remove_file(&bak);
+    }
+
+    let mut last_err = None;
+    for _ in 0..6 {
+        match fs::rename(&exe, &bak) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+        }
+    }
+    Err(format!(
+        "Failed renaming {} to {}: {}",
+        exe.display(),
+        bak.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
+}
+
+pub fn restore_stock_lcd_file_elevated_body() -> Result<(), String> {
+    let Some(dir) = find_3dx_win_core() else {
+        return Err("Could not locate 3DxWinCore directory".to_string());
+    };
+    let exe = dir.join("3DxVirtualLCD.exe");
+    if exe.exists() {
+        return Ok(());
+    }
+    let bak = dir.join("3DxVirtualLCD.exe.bak");
+    if !bak.exists() {
+        return Err("Neither 3DxVirtualLCD.exe nor 3DxVirtualLCD.exe.bak exists".to_string());
+    }
+    fs::rename(&bak, &exe).map_err(|e| {
+        format!(
+            "Failed restoring {} from {}: {e}",
+            exe.display(),
+            bak.display()
+        )
+    })
+}
+
 pub fn restart_stock_lcd(core_dir: Option<&Path>) -> Result<(), String> {
+    if stock_lcd_exe_path(core_dir).is_none() && stock_lcd_bak_path(core_dir).is_some() {
+        match run_self_elevated("--elevated-restore-stock")? {
+            true => {}
+            false => {
+                return Err(
+                    "UAC prompt was cancelled; 3DxVirtualLCD.exe.bak remains disabled.".to_string(),
+                );
+            }
+        }
+    }
     let Some(exe) = stock_lcd_exe_path(core_dir) else {
         return Err("Could not locate 3DxVirtualLCD.exe inside 3DxWinCore".to_string());
     };

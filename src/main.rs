@@ -59,6 +59,8 @@ struct CliOptions {
     next: bool,
     restore_stock: bool,
     elevated_stop_stock: bool,
+    elevated_disable_stock: bool,
+    elevated_restore_stock: bool,
     elevated_install_logon_task: bool,
     elevated_remove_logon_task: bool,
     elevated_boot_guard: bool,
@@ -74,6 +76,8 @@ fn parse_cli() -> CliOptions {
         next: false,
         restore_stock: false,
         elevated_stop_stock: false,
+        elevated_disable_stock: false,
+        elevated_restore_stock: false,
         elevated_install_logon_task: false,
         elevated_remove_logon_task: false,
         elevated_boot_guard: false,
@@ -94,6 +98,10 @@ fn parse_cli() -> CliOptions {
             opts.restore_stock = true;
         } else if a.eq_ignore_ascii_case("--elevated-stop-stock") {
             opts.elevated_stop_stock = true;
+        } else if a.eq_ignore_ascii_case("--elevated-disable-stock") {
+            opts.elevated_disable_stock = true;
+        } else if a.eq_ignore_ascii_case("--elevated-restore-stock") {
+            opts.elevated_restore_stock = true;
         } else if a.eq_ignore_ascii_case("--elevated-install-logon-task") {
             opts.elevated_install_logon_task = true;
         } else if a.eq_ignore_ascii_case("--elevated-remove-logon-task") {
@@ -134,6 +142,28 @@ fn main() {
 
     if opts.elevated_stop_stock {
         let _ = dxcore::stop_process_by_name("3DxVirtualLCD.exe");
+        return;
+    }
+    if opts.elevated_disable_stock {
+        if let Err(e) = dxcore::disable_stock_lcd_elevated_body() {
+            let log_path = dxcore::dark_mode_dir().join("hud.log");
+            let _ = fs::write(
+                &log_path,
+                format!("disable_stock_lcd failed: {e}\r\n"),
+            );
+            std::process::exit(1);
+        }
+        return;
+    }
+    if opts.elevated_restore_stock {
+        if let Err(e) = dxcore::restore_stock_lcd_file_elevated_body() {
+            let log_path = dxcore::dark_mode_dir().join("hud.log");
+            let _ = fs::write(
+                &log_path,
+                format!("restore_stock_lcd_file failed: {e}\r\n"),
+            );
+            std::process::exit(1);
+        }
         return;
     }
     if opts.elevated_install_logon_task {

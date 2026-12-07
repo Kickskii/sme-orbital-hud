@@ -66,7 +66,7 @@ Runtime duties are split across two lightweight processes sharing the same execu
 - **Workbench tabs:**
   - **Quick tune:** 4 paired surface swatches (`Canvas`, `Keycap`, `Text`, `Accent`), deck layout (`Keycaps` / `Hairline matrix`), header font, axis lock filter style, corner radius slider (`0.0..=10.0`), and 6 hardware layout toggles.
   - **All colors:** Full 19-token hex palette editor plus `bright pressed icon` inversion toggle.
-  - **System & startup:** Status & controls for **Stock `3DxVirtualLCD.exe`** (`Stop Stock LCD (UAC)` / `Restart Stock LCD`), **Launch at Windows login** (`HKCU\...\Run\SmeOrbitalHud`), **Zero-flash boot blocker task** (`Install Task (UAC)` / `Remove Task (UAC)`), **Open Config Folder**, and **Set 1-Frame Transitions**.
+  - **System & startup:** Status & controls for **Stock `3DxVirtualLCD.exe`** (`Disable Stock LCD (UAC)` / `Restore Stock LCD (UAC)` renaming `.exe` ↔ `.bak`), **Launch at Windows login** (`HKCU\...\Run\SmeOrbitalHud`), **Open Config Folder**, and **Set 1-Frame Transitions** (plus cleanup button if a legacy `SmeOrbitalHudStockBlocker` task exists).
 - **Top bar:** `Import`, `Export`, `Restore` menu (`Restore Current Preset Defaults`, `Reset Theme to Studio Pro Default`, `Restore Stock 3DxVirtualLCD & Revert Startup`), and `App` menu (`Open Config Folder`, `Close to Tray`, `Quit`).
 
 ### Driver integration and COM assets (`com_profile.rs`, `lcdcfg.rs`, `dxcore.rs`)
@@ -89,9 +89,9 @@ The static CPU `tiny-skia` `base_pixmap` (`384,000` bytes = `~375 KiB`) is regen
 
 3Dconnexion signs `3DxVirtualLCD.exe` with `uiAccess="true"` in its manifest. Unprivileged callers cannot spawn `uiAccess` processes via `CreateProcessW` and receive `ERROR_ACCESS_DENIED` when terminating an elevated stock instance. Consequently:
 
-- **Restarting stock LCD (`dxcore::restart_stock_lcd`)** launches `3DxVirtualLCD.exe` via `ShellExecuteExW("open")`.
-- **Stopping stock LCD (`dxcore::run_self_elevated`)** elevates on demand via `ShellExecuteExW("runas")`.
-- **Elevated logon blocker (`SmeOrbitalHudStockBlocker`):** `dxcore::install_elevated_logon_task` imports `%LOCALAPPDATA%\3Dconnexion\DarkMode\logon-task.xml` using `schtasks /Create /TN SmeOrbitalHudStockBlocker /XML ... /F`. Because Windows Task Scheduler's XML parser rejects UTF-8 declarations with `(1,40)::ERROR: unable to switch the encoding`, `build_logon_task_xml_utf16le` encodes the XML as **UTF-16LE with `0xFF 0xFE` BOM** and `encoding="UTF-16"`. At logon, the task runs `--elevated-boot-guard` (up to `30 × 1.5s = 45s`, exiting early after `4` quiet ticks once `3DxVirtualLCD.exe` is stopped). Errors from elevated helpers are logged to `%LOCALAPPDATA%\3Dconnexion\DarkMode\hud.log`.
+- **Stopping & disabling stock LCD (`dxcore::run_self_elevated`)** elevates via `ShellExecuteExW("runas")` (`--elevated-disable-stock`), terminates any running `3DxVirtualLCD.exe`, removes any legacy logon task, and renames `3DxVirtualLCD.exe` → `3DxVirtualLCD.exe.bak` so `3DxService` cannot relaunch it across reboots or focus changes. If `3DxVirtualLCD.exe` is still present on disk (fresh install or 3DxWare update), the UI warns and offers **Disable on Disk (UAC)**.
+- **Restarting stock LCD (`dxcore::restart_stock_lcd`)** prompts UAC (`--elevated-restore-stock`) to rename `3DxVirtualLCD.exe.bak` → `3DxVirtualLCD.exe` if needed, then launches `3DxVirtualLCD.exe` via `ShellExecuteExW("open")`.
+- *(Legacy note: `--elevated-install-logon-task` and `--elevated-boot-guard` remain supported in CLI; `build_logon_task_xml_utf16le` encodes Task Scheduler XML as UTF-16LE with `0xFF 0xFE` BOM to avoid `(1,40)::ERROR: unable to switch the encoding`.)* Errors from elevated helpers are logged to `%LOCALAPPDATA%\3Dconnexion\DarkMode\hud.log`.
 
 | CLI Flag | Scope | Behavior |
 | --- | --- | --- |
@@ -99,8 +99,10 @@ The static CPU `tiny-skia` `base_pixmap` (`384,000` bytes = `~375 KiB`) is regen
 | `--editor` | User / Internal | Ensure daemon is running and open `--editor` window |
 | `--show` | User | Focus existing `--editor` or signal daemon to open it; cold-starts both if daemon inactive |
 | `--preset <id>` / `--next` | User | Persist built-in preset or cycle next, reload running daemon/editor, and exit |
-| `--restore-stock` | User | Disable `HKCU\...\Run` startup, relaunch `3DxVirtualLCD.exe`, and exit |
-| `--elevated-stop-stock` | Internal (`runas`) | Stop elevated `3DxVirtualLCD.exe` and exit |
+| `--restore-stock` | User | Disable `HKCU\...\Run` startup, restore `.bak` -> `.exe` (UAC if renamed), relaunch `3DxVirtualLCD.exe`, and exit |
+| `--elevated-disable-stock` | Internal (`runas`) | Stop `3DxVirtualLCD.exe`, remove legacy logon task, and rename `.exe` -> `.bak` |
+| `--elevated-restore-stock` | Internal (`runas`) | Rename `3DxVirtualLCD.exe.bak` -> `3DxVirtualLCD.exe` |
+| `--elevated-stop-stock` | Internal (`runas`) | Stop elevated `3DxVirtualLCD.exe` without renaming |
 | `--elevated-install-logon-task` | Internal (`runas`) | Stop `3DxVirtualLCD.exe` and register `SmeOrbitalHudStockBlocker` |
 | `--elevated-remove-logon-task` | Internal (`runas`) | Delete `SmeOrbitalHudStockBlocker` (and legacy `SpaceMouseDarkMode` task) |
 | `--elevated-boot-guard` | Scheduled Task | Watch up to 45s at login and terminate delayed `3DxVirtualLCD.exe` spawns |

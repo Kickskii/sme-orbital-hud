@@ -77,7 +77,7 @@ cargo build --release --locked
 
 On first launch, SME Orbital HUD locates `3DxWinCore` automatically, sets stock `3DxVirtualLCD` animation frame counts to `1` inside `user.config` (eliminating multi-frame transitions safely), enables Windows startup auto-launch (`--minimized`, toggleable in **System & startup**), initializes `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, and opens the two-pane workbench.
 
-Click any of the 12 physical key positions directly on the `640×150` bezel preview to test pressed styling live. Close the editor window (or click **App → Close to Tray**) to unload the UI/GPU surface completely while the Win32 tray daemon continues rendering; use **App → Quit** (or the tray menu) to exit both. Use **System & startup → Install Task (UAC)** to register the elevated `SmeOrbitalHudStockBlocker` logon watcher if `3DxService` relaunches stock `3DxVirtualLCD.exe` after boot.
+Click any of the 12 physical key positions directly on the `640×150` bezel preview to test pressed styling live. Close the editor window (or click **App → Close to Tray**) to unload the UI/GPU surface completely while the Win32 tray daemon continues rendering; use **App → Quit** (or the tray menu) to exit both. Use **Disable Stock LCD (UAC)** in **System & startup** (or the warning banner) to stop `3DxVirtualLCD.exe` and rename it to `3DxVirtualLCD.exe.bak` so `3DxService` cannot relaunch it on reboot; **Restore Stock LCD (UAC)** renames `.bak` back to `.exe` anytime.
 
 <details>
 <summary>CLI options, configuration paths, and stock driver restore</summary>
