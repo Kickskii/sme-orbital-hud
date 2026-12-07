@@ -88,7 +88,7 @@ Click any of the 12 physical key positions directly on the `640×150` bezel prev
 --show                    Open or focus the theme editor from an already running tray daemon.
 --preset <id>             Apply studio, instrument, avionics, monolith, or custom and reload.
 --next                    Cycle to the next built-in preset and reload.
---restore-stock           Disable startup auto-launch, restart stock 3DxVirtualLCD.exe, and exit.
+--restore-stock           Disable startup auto-launch, restore .bak -> .exe (UAC if disabled), restart 3DxVirtualLCD.exe, and exit.
 ```
 
 Configuration is written atomically to `%LOCALAPPDATA%\3Dconnexion\DarkMode\state.toml`, with saved custom presets stored under `themes\*.toml` and diagnostics written to `hud.log`. Any existing v1 `theme.ini` is imported once automatically when `state.toml` does not exist.

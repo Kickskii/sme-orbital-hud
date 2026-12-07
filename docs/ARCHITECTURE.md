@@ -61,8 +61,8 @@ Runtime duties are split across two lightweight processes sharing the same execu
 
 ### Desktop workbench UI (`app.rs`, `tray.rs`)
 
-- **Left preset rail:** Built-in presets (`Studio Pro`, `Tactile Instrument`, `Avionics HUD`, `Monolith OLED`), custom `.toml` library save/select/delete, and live footer telemetry (`Profile`, `Driver: COM live / Reconnecting`, `Stock LCD: Stopped / Running`).
-- **Interactive hardware stage:** `640×150` live bezel preview (`1×` / `1.25×` zoom, clickable key simulation via `WorkerCommand::SetSimulatedPress`, `Refresh`) with an above-stage conflict banner whenever `3DxVirtualLCD.exe` is detected active.
+- **Left preset rail:** Built-in presets (`Studio Pro`, `Tactile Instrument`, `Avionics HUD`, `Monolith OLED`), custom `.toml` library save/select/delete, and live footer telemetry (`Profile`, `Driver: COM live / Fallback`, `Stock LCD: Disabled (.bak) / Enabled (idle) / Running`).
+- **Interactive hardware stage:** `640×150` live bezel preview (`1×` / `1.25×` zoom, clickable key simulation via `WorkerCommand::SetSimulatedPress`, `Refresh`) with an above-stage warning banner whenever `3DxVirtualLCD.exe` is running or still enabled on disk (not renamed `.bak`).
 - **Workbench tabs:**
   - **Quick tune:** 4 paired surface swatches (`Canvas`, `Keycap`, `Text`, `Accent`), deck layout (`Keycaps` / `Hairline matrix`), header font, axis lock filter style, corner radius slider (`0.0..=10.0`), and 6 hardware layout toggles.
   - **All colors:** Full 19-token hex palette editor plus `bright pressed icon` inversion toggle.
